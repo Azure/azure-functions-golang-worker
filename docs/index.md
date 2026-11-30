@@ -5,7 +5,8 @@ running Go applications natively on Azure Functions.
 
 > Version 1.0.0 is the first generally available release. The public Go APIs
 > remain backward compatible across v1.x releases. Native Go hosting is
-> generally available on Flex Consumption.
+> generally available on Flex Consumption and in preview on Elastic Premium
+> and Dedicated Linux App Service plans.
 
 ## Documentation
 

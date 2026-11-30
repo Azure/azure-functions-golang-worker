@@ -6,6 +6,10 @@ CLI, GitHub Actions, or Azure Pipelines.
 These instructions deploy application code to an existing Function App. Create
 the Azure resources before deploying.
 
+Native Go hosting is generally available on Flex Consumption and in preview on
+Elastic Premium and Dedicated Linux App Service plans. The deployment methods
+below apply to all three plans unless a plan-specific difference is noted.
+
 ## Prepare the application
 
 Run deployment commands from the function project root. This is the directory
@@ -211,7 +215,8 @@ steps:
 ```
 
 For a Flex Consumption app, set `isFlexConsumption: true` on
-`AzureFunctionApp@2` and omit `deploymentMethod`.
+`AzureFunctionApp@2` and omit `deploymentMethod`. Elastic Premium and Dedicated
+apps use the standard Linux Function App configuration shown above.
 
 ## Related documentation
 
