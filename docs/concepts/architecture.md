@@ -58,7 +58,7 @@ additional mechanisms:
 - Core trigger payloads travel inline in `InvocationRequest`.
 - Extension triggers may receive metadata and an injected Azure SDK client.
 - HTTP streaming can use an additional loopback HTTP path.
-- Consumption deployments launch the app through the worker proxy.
+- Flex Consumption deployments launch the app through the worker proxy.
 
 ## Related documentation
 

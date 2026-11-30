@@ -2,7 +2,10 @@
 [![Go Report Card](https://goreportcard.com/badge/github.com/Azure/azure-functions-golang-worker)](https://goreportcard.com/report/github.com/Azure/azure-functions-golang-worker)
 [![Go Reference](https://pkg.go.dev/badge/github.com/Azure/azure-functions-golang-worker.svg)](https://pkg.go.dev/github.com/Azure/azure-functions-golang-worker)
 
-> Version 1.0.0 is the first generally available release. The public Go APIs are stable across v1.x releases, and native Go hosting is generally available on Flex Consumption.
+> Version 1.0.0 is the first generally available release. The public Go APIs
+> are stable across v1.x releases. Native Go hosting is generally available on
+> Flex Consumption and in preview on Elastic Premium and Dedicated Linux App
+> Service plans.
 
 The `azure-functions-golang-worker` repository provides the SDK and worker implementation to run Go (Golang) applications natively on Azure Functions. This allows developers to write serverless applications using familiar idiomatic Go structures, such as standard `net/http` handlers and structured types, while deeply integrating with Azure Function's bindings and trigger ecosystem.
 

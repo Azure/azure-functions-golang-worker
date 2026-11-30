@@ -30,8 +30,9 @@ az version
 
 ## Create a Function App in Azure
 
-Go support is generally available and uses the native Go runtime on the
-[Flex Consumption plan](https://learn.microsoft.com/azure/azure-functions/flex-consumption-plan).
+Native Go support is generally available on the
+[Flex Consumption plan](https://learn.microsoft.com/azure/azure-functions/flex-consumption-plan)
+and in preview on Elastic Premium and Dedicated Linux App Service plans.
 
 The simplest way to create a Function App is through the
 [Azure portal](https://portal.azure.com/), which automates the supporting

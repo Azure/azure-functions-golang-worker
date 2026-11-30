@@ -1,16 +1,17 @@
 # Roadmap
 
-Native Go hosting on Flex Consumption is generally available. Version 1.x of
-the Go worker provides stable public APIs. This page shows the current support
-surface and areas being explored.
+Native Go hosting is generally available on Flex Consumption and in preview on
+Elastic Premium and Dedicated Linux App Service plans. Version 1.x of the Go
+worker provides stable public APIs. This page shows the current support surface
+and areas being explored.
 
 ## Hosting plans
 
 | Plan | Status |
 | --- | --- |
 | Flex Consumption | Generally available |
-| Elastic Premium | On the roadmap |
-| Dedicated (Linux App Service plan) | On the roadmap |
+| Elastic Premium | Preview |
+| Dedicated (Linux App Service plan) | Preview |
 
 Go applications must target Linux x64 with CGO disabled
 (`CGO_ENABLED=0`). Windows is not supported.
