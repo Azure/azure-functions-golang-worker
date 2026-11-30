@@ -13,12 +13,14 @@ You don't need a `Dockerfile` or container registry.
 
 ## Platform image
 
-| Platform runtime | Runtime version | Base OS | Architecture | Image pattern | Description |
-| --- | --- | --- | --- | --- | --- |
-| `native` | `1.0` | Ubuntu Noble | Linux x64 | `mcr.microsoft.com/azure-functions/noble/flexconsumption:<HOST_VERSION>-native1.0` | Flex Consumption host image for native executables, including Go applications. |
+| Hosting plan | Status | Platform runtime | Runtime version | Base OS | Architecture | Image pattern |
+| --- | --- | --- | --- | --- | --- | --- |
+| Flex Consumption | Generally available | `native` | `1.0` | Ubuntu Noble | Linux x64 | `mcr.microsoft.com/azure-functions/noble/flexconsumption:<HOST_VERSION>-native1.0` |
+| Elastic Premium | Preview | `native` | `1.0` | Ubuntu Resolute | Linux x64 | `mcr.microsoft.com/azure-functions/resolute/linuxdedicated:<HOST_VERSION>-native1.0-appservice` |
+| Dedicated (Linux App Service plan) | Preview | `native` | `1.0` | Ubuntu Resolute | Linux x64 | `mcr.microsoft.com/azure-functions/resolute/linuxdedicated:<HOST_VERSION>-native1.0-appservice` |
 
-This image pattern is specific to Flex Consumption. Azure selects and updates
-the host image for every supported plan; you don't select or deploy it.
+Azure selects and updates the host image for every supported plan; you don't
+select or deploy it.
 
 ## Build and package
 
