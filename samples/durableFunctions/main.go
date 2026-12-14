@@ -116,21 +116,27 @@ func EntitySignals(ctx *task.OrchestrationContext) (any, error) {
 		task.WithSignalEntityScheduledTime(due)); err != nil {
 		return nil, err
 	}
-	if err := ctx.CreateTimer(due.Add(time.Second).Sub(ctx.CurrentTimeUtc)).Await(nil); err != nil {
-		return nil, err
+	// Delivery of the scheduled signal is not instantaneous, so poll with
+	// durable calls and timers until both signals have been applied.
+	for attempt := 0; attempt < 30; attempt++ {
+		release, err := ctx.LockEntities(id)
+		if err != nil {
+			return nil, err
+		}
+		var count int
+		err = ctx.CallEntity(id, "get").Await(&count)
+		release()
+		if err != nil {
+			return nil, err
+		}
+		if count == 5 {
+			return count, nil
+		}
+		if err := ctx.CreateTimer(time.Second).Await(nil); err != nil {
+			return nil, err
+		}
 	}
-
-	release, err := ctx.LockEntities(id)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-
-	var count int
-	if err := ctx.CallEntity(id, "get").Await(&count); err != nil {
-		return nil, err
-	}
-	return count, nil
+	return nil, fmt.Errorf("counter did not reach 5")
 }
 
 // EntityFailure demonstrates that a failed entity call fails its orchestration.

@@ -70,7 +70,7 @@ func normalizeFunctionsEntityHistory(past, next []protoreflect.Message) (bool, e
 			if !strings.HasPrefix(stringField(sent, "instanceId"), "@") {
 				continue
 			}
-			requestID, isLock, isEntity, err := normalizeFunctionsEntitySend(event, sent)
+			requestID, isLockRelated, isEntity, err := normalizeFunctionsEntitySend(event, sent)
 			if err != nil {
 				return false, err
 			}
@@ -78,7 +78,7 @@ func normalizeFunctionsEntityHistory(past, next []protoreflect.Message) (bool, e
 				continue
 			}
 			changed = true
-			if isLock {
+			if isLockRelated {
 				lockIDs[requestID] = struct{}{}
 			} else {
 				operationIDs[requestID] = struct{}{}
@@ -110,7 +110,7 @@ func normalizeFunctionsEntityHistory(past, next []protoreflect.Message) (bool, e
 func normalizeFunctionsEntitySend(
 	event protoreflect.Message,
 	sent protoreflect.Message,
-) (requestID string, isLock bool, isEntity bool, err error) {
+) (requestID string, isLockRelated bool, isEntity bool, err error) {
 	instanceID := stringField(sent, "instanceId")
 	name := stringField(sent, "name")
 	data := stringWrapperField(sent, "input")
@@ -133,7 +133,9 @@ func normalizeFunctionsEntitySend(
 			setStringWrapper(message, "parentInstanceId", release.Parent)
 			setStringWrapper(message, "targetInstanceId", targetID)
 		})
-		return requestID, false, true, nil
+		// A release reuses its acquisition's critical-section ID, so the grant
+		// response must still be classified as a lock grant.
+		return requestID, true, true, nil
 
 	case name == "op" || strings.HasPrefix(name, "op@"):
 		var request functionsEntityRequest

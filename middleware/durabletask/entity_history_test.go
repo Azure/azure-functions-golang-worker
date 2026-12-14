@@ -280,7 +280,8 @@ func TestNormalizeFunctionsEntityHistory_MapsCallsSignalsAndResults(t *testing.T
 func TestNormalizeFunctionsEntityHistory_MapsFailuresAndLockLifecycle(t *testing.T) {
 	callID := "13d9439f-a16b-4ce2-88f2-5ad755d2e06a"
 	lockID := "f069ed40-f5b0-465e-a555-a98691f39a3f"
-	unlockID := "116a6b59-1fd4-4b31-b4b8-c7ec18948903"
+	// The host sends a release with the acquisition's critical-section ID.
+	unlockID := lockID
 	events := []protoreflect.Message{
 		historyEventFromJSON(t, map[string]any{
 			"eventId": 8,
