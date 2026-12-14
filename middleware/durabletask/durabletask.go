@@ -259,10 +259,6 @@ func (d *Durable) provideEntity(name string) *Durable {
 // user function's input type and forwards the call. With offloading disabled,
 // the user's return value flows back unchanged for host serialization.
 // With offloading enabled, large serialized results become store tokens.
-func activityInputDecoder(fn any) func(context.Context, []byte) (any, error) {
-	return (&Durable{}).activityInputDecoder(fn)
-}
-
 func (d *Durable) activityInputDecoder(fn any) func(context.Context, []byte) (any, error) {
 	fnVal := reflect.ValueOf(fn)
 	fnType := fnVal.Type()
@@ -273,10 +269,13 @@ func (d *Durable) activityInputDecoder(fn any) func(context.Context, []byte) (an
 		inType = fnType.In(1)
 	}
 	return func(ctx context.Context, raw []byte) (any, error) {
+		// Read the options at call time so WithLargePayloads works regardless
+		// of its position relative to WithActivity.
+		payloads := d.largePayloads
 		if mc, ok := sdk.MiddlewareContextFrom(ctx); ok {
 			raw = []byte(mc.InputString())
 		}
-		input, err := transformPayload(ctx, d.largePayloads, string(raw), false)
+		input, err := transformPayload(ctx, payloads, string(raw), false)
 		if err != nil {
 			return nil, fmt.Errorf("durabletask: hydrate activity input: %w", err)
 		}
@@ -300,19 +299,19 @@ func (d *Durable) activityInputDecoder(fn any) func(context.Context, []byte) (an
 			return nil, err
 		}
 		output := results[0].Interface()
-		if err != nil || d.largePayloads == nil {
+		if err != nil || payloads == nil {
 			return output, err
 		}
 		serialized, err := json.Marshal(output)
 		if err != nil {
 			return nil, fmt.Errorf("durabletask: serialize activity output: %w", err)
 		}
-		externalized, err := transformPayload(ctx, d.largePayloads, string(serialized), true)
+		externalized, err := transformPayload(ctx, payloads, string(serialized), true)
 		if err != nil {
 			return nil, fmt.Errorf("durabletask: offload activity output: %w", err)
 		}
 		if externalized != string(serialized) {
-			wire, err := wrapPayloadReference(externalized, d.largePayloads.TokenStore)
+			wire, err := wrapPayloadReference(externalized, payloads.TokenStore)
 			if err != nil {
 				return nil, err
 			}
