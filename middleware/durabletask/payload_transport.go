@@ -63,7 +63,10 @@ func wrapPayloadReference(value string, store api.LargePayloadTokenStore) (strin
 	return string(raw), nil
 }
 
-func unwrapPayloadReference(value string, store api.LargePayloadTokenStore) (string, error) {
+// strict distinguishes enabled offloading, where the key is reserved and any
+// malformed envelope is an error, from disabled offloading, where only a
+// genuine reference is recognized and other objects remain application data.
+func unwrapPayloadReference(value string, store api.LargePayloadTokenStore, strict bool) (string, error) {
 	object, ok := envelopeObject(value)
 	raw, present := object[payloadEnvelopeKey]
 	if !ok || !present {
@@ -74,6 +77,9 @@ func unwrapPayloadReference(value string, store api.LargePayloadTokenStore) (str
 	decoder.DisallowUnknownFields()
 	if len(object) != 1 || decoder.Decode(&reference) != nil || reference.Version != 1 ||
 		!isPayloadReference(reference.Reference, store) {
+		if !strict {
+			return value, nil
+		}
 		return "", fmt.Errorf("%w: malformed Functions payload envelope", api.ErrLargePayloadReference)
 	}
 	return reference.Reference, nil
@@ -98,6 +104,7 @@ func (c functionsPayloadConverter) Serialize(value any) (string, error) {
 type functionsPayloadConnection struct {
 	grpc.ClientConnInterface
 	tokenStore api.LargePayloadTokenStore
+	strict     bool
 }
 
 func (c functionsPayloadConnection) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
@@ -106,7 +113,7 @@ func (c functionsPayloadConnection) Invoke(ctx context.Context, method string, a
 		return fmt.Errorf("durabletask: management request %T is not protobuf", args)
 	}
 	request = proto.Clone(request)
-	if err := transformPayloadWireMessage(request.ProtoReflect(), true, c.tokenStore); err != nil {
+	if err := transformPayloadWireMessage(request.ProtoReflect(), true, c.tokenStore, c.strict); err != nil {
 		return err
 	}
 	if err := c.ClientConnInterface.Invoke(ctx, method, request, reply, opts...); err != nil {
@@ -116,7 +123,7 @@ func (c functionsPayloadConnection) Invoke(ctx context.Context, method string, a
 	if !ok {
 		return fmt.Errorf("durabletask: management response %T is not protobuf", reply)
 	}
-	return transformPayloadWireMessage(response.ProtoReflect(), false, c.tokenStore)
+	return transformPayloadWireMessage(response.ProtoReflect(), false, c.tokenStore, c.strict)
 }
 
 func (c functionsPayloadConnection) NewStream(ctx context.Context, desc *grpc.StreamDesc, method string, opts ...grpc.CallOption) (grpc.ClientStream, error) {
@@ -124,12 +131,13 @@ func (c functionsPayloadConnection) NewStream(ctx context.Context, desc *grpc.St
 	if err != nil {
 		return nil, err
 	}
-	return functionsPayloadStream{ClientStream: stream, tokenStore: c.tokenStore}, nil
+	return functionsPayloadStream{ClientStream: stream, tokenStore: c.tokenStore, strict: c.strict}, nil
 }
 
 type functionsPayloadStream struct {
 	grpc.ClientStream
 	tokenStore api.LargePayloadTokenStore
+	strict     bool
 }
 
 func (s functionsPayloadStream) SendMsg(message any) error {
@@ -138,7 +146,7 @@ func (s functionsPayloadStream) SendMsg(message any) error {
 		return fmt.Errorf("durabletask: streamed management request %T is not protobuf", message)
 	}
 	request = proto.Clone(request)
-	if err := transformPayloadWireMessage(request.ProtoReflect(), true, s.tokenStore); err != nil {
+	if err := transformPayloadWireMessage(request.ProtoReflect(), true, s.tokenStore, s.strict); err != nil {
 		return err
 	}
 	return s.ClientStream.SendMsg(request)
@@ -152,14 +160,14 @@ func (s functionsPayloadStream) RecvMsg(message any) error {
 	if !ok {
 		return fmt.Errorf("durabletask: streamed management response %T is not protobuf", message)
 	}
-	return transformPayloadWireMessage(response.ProtoReflect(), false, s.tokenStore)
+	return transformPayloadWireMessage(response.ProtoReflect(), false, s.tokenStore, s.strict)
 }
 
-func transformPayloadWireMessage(message protoreflect.Message, outgoing bool, store api.LargePayloadTokenStore) error {
+func transformPayloadWireMessage(message protoreflect.Message, outgoing bool, store api.LargePayloadTokenStore, strict bool) error {
 	return rewritePayloadFields(message, func(value string) (string, error) {
 		if outgoing {
 			return wrapPayloadReference(value, store)
 		}
-		return unwrapPayloadReference(value, store)
+		return unwrapPayloadReference(value, store, strict)
 	})
 }

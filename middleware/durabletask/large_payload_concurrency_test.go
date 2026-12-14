@@ -47,7 +47,7 @@ func externalizedActions(t *testing.T, options *api.LargePayloadOptions, count i
 	}
 	tokens := make([]string, len(collected))
 	for i, field := range collected {
-		token, err := unwrapPayloadReference(field.value(), options.TokenStore)
+		token, err := unwrapPayloadReference(field.value(), options.TokenStore, true)
 		if err != nil {
 			t.Fatal(err)
 		}

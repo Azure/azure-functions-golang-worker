@@ -52,7 +52,7 @@ func transformPayload(ctx context.Context, options *api.LargePayloadOptions, val
 	}
 	if !externalize {
 		var err error
-		value, err = unwrapPayloadReference(value, store)
+		value, err = unwrapPayloadReference(value, store, options != nil)
 		if err != nil {
 			return "", err
 		}
