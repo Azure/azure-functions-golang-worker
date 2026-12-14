@@ -78,9 +78,13 @@ transports upstream references inside a versioned JSON object:
 
 `$durabletaskPayload` is reserved at the top level of a payload object.
 Application outputs and management inputs, including raw-input options, using that key are rejected rather
-than accidentally hydrated. Ordinary strings containing tokens or envelope JSON,
+than accidentally hydrated. A rejected orchestration or entity payload fails that
+invocation rather than the individual task, so avoid the key in application data.
+Ordinary strings containing tokens or envelope JSON,
 and objects with the key nested beneath an application property, remain unchanged.
-Malformed recognized envelopes and unsupported versions fail explicitly.
+Malformed recognized envelopes and unsupported versions fail explicitly when
+offloading is enabled. When it is disabled, only a genuine reference is
+recognized and fails, and other objects using the key stay application data.
 Reserved references fail when a compatible store is unavailable.
 Custom token stores use the same envelope for tokens recognized by their
 `IsLargePayloadToken` method, including opaque absolute URLs. Configure the same

@@ -63,6 +63,18 @@ func wrapPayloadReference(value string, store api.LargePayloadTokenStore) (strin
 	return string(raw), nil
 }
 
+// exactReferenceKeys rejects spellings such as "Version" that encoding/json
+// would otherwise match to the struct fields case-insensitively.
+func exactReferenceKeys(raw json.RawMessage) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return false
+	}
+	_, hasVersion := fields["version"]
+	_, hasReference := fields["reference"]
+	return len(fields) == 2 && hasVersion && hasReference
+}
+
 // strict distinguishes enabled offloading, where the key is reserved and any
 // malformed envelope is an error, from disabled offloading, where only a
 // genuine reference is recognized and other objects remain application data.
@@ -75,8 +87,8 @@ func unwrapPayloadReference(value string, store api.LargePayloadTokenStore, stri
 	var reference functionsPayloadReference
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	if len(object) != 1 || decoder.Decode(&reference) != nil || reference.Version != 1 ||
-		!isPayloadReference(reference.Reference, store) {
+	if len(object) != 1 || decoder.Decode(&reference) != nil || !exactReferenceKeys(raw) ||
+		reference.Version != 1 || !isPayloadReference(reference.Reference, store) {
 		if !strict {
 			return value, nil
 		}
