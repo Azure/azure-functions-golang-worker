@@ -138,7 +138,9 @@ func Counter(ctx *task.EntityContext) (any, error) {
 
 Handlers receive upstream's `*task.EntityContext` unchanged, so state, input,
 signals, scheduled signals, and orchestration starts work as in durabletask-go.
-Entity and operation names are matched case-insensitively. For object-style
+Entity names are matched case-insensitively. Operation names are passed to
+function-style handlers exactly as sent, so compare them yourself. Reflected
+entity objects match operation names case-insensitively. For object-style
 entities, register a factory built with upstream's reflection helpers:
 
 ```go

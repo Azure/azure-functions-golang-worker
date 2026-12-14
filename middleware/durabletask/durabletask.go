@@ -186,6 +186,7 @@ func (d *Durable) Activity(name string, fn any) *Durable {
 // has been sealed by app.Use.
 func (d *Durable) Entity(name string, e task.Entity) *Durable {
 	d.mustBeOpen("Entity", name)
+	rejectWildcardEntity(name)
 	if err := d.registry.AddEntityN(name, e); err != nil {
 		panic(fmt.Sprintf("durabletask: register entity %q: %v", name, err))
 	}
@@ -202,10 +203,19 @@ func (d *Durable) Entity(name string, e task.Entity) *Durable {
 // registration has been sealed by app.Use.
 func (d *Durable) EntityFactory(name string, factory task.EntityFactory) *Durable {
 	d.mustBeOpen("EntityFactory", name)
+	rejectWildcardEntity(name)
 	if err := d.registry.AddEntityFactoryN(name, factory); err != nil {
 		panic(fmt.Sprintf("durabletask: register entity factory %q: %v", name, err))
 	}
 	return d.provideEntity(name)
+}
+
+// rejectWildcardEntity refuses upstream's "*" catch-all name. The Functions
+// host indexes entities by function name and never routes to a wildcard.
+func rejectWildcardEntity(name string) {
+	if name == "*" {
+		panic(`durabletask: entity name "*" is not supported; register each entity by name`)
+	}
 }
 
 // provideEntity exposes a registered entity as an entityTrigger function.

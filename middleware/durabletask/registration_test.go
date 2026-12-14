@@ -73,6 +73,11 @@ func TestRegisterAfterUse_Panics(t *testing.T) {
 		{"Orchestrator", func(d *Durable) { d.Orchestrator("TooLate", registrationTestOrchestrator) }},
 		{"Activity", func(d *Durable) { d.Activity("TooLate", registrationTestActivity) }},
 		{"Entity", func(d *Durable) { d.Entity("TooLate", registrationTestEntity) }},
+		{"EntityFactory", func(d *Durable) {
+			d.EntityFactory("TooLate", func(task.EntityFactoryContext) (task.EntityBatch, error) {
+				return task.EntityBatch{Entity: registrationTestEntity}, nil
+			})
+		}},
 	}
 
 	for _, tc := range cases {

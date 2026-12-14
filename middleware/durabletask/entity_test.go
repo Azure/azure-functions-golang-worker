@@ -256,6 +256,58 @@ func TestEntityFactorySupportsReflectedObjectsAndCleanup(t *testing.T) {
 		t.Fatal("batch Close was not called")
 	}
 }
+func TestEntityRegistrationRejectsInvalidInput(t *testing.T) {
+	handler := func(*task.EntityContext) (any, error) { return nil, nil }
+	factory := func(task.EntityFactoryContext) (task.EntityBatch, error) {
+		return task.EntityBatch{Entity: handler}, nil
+	}
+	cases := []struct {
+		name     string
+		register func(*Durable)
+	}{
+		{"nil entity", func(d *Durable) { d.Entity("Nil", nil) }},
+		{"nil factory", func(d *Durable) { d.EntityFactory("Nil", nil) }},
+		{"empty name", func(d *Durable) { d.Entity("", handler) }},
+		{"at sign in name", func(d *Durable) { d.Entity("a@b", handler) }},
+		{"wildcard entity", func(d *Durable) { d.Entity("*", handler) }},
+		{"wildcard factory", func(d *Durable) { d.EntityFactory("*", factory) }},
+		{"case-insensitive duplicate", func(d *Durable) {
+			d.Entity("Dup", handler)
+			d.EntityFactory("dUP", factory)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				if _, ok := recover().(string); !ok {
+					t.Fatal("expected a string panic")
+				}
+			}()
+			tc.register(Middleware())
+		})
+	}
+}
+
+// The Functions host never reports whether an operation was a signal or a call.
+func TestRunEntityBatch_IsSignalIsAlwaysFalse(t *testing.T) {
+	var seen []bool
+	d := Middleware(WithEntity("Probe", func(ctx *task.EntityContext) (any, error) {
+		seen = append(seen, ctx.IsSignal)
+		return nil, nil
+	}))
+	encoded := marshalEntityBatch(t, map[string]any{
+		"instanceId": "@probe@key",
+		"operations": []any{
+			map[string]any{"operation": "a", "requestId": "9f9b09b2-adf8-4ca4-8a80-443574cb04ac"},
+			map[string]any{"operation": "b", "requestId": "e84081e1-b653-48ed-af1c-9aac92acbba0"},
+		},
+	})
+	runAndDecodeEntityBatch(t, d.registry, encoded)
+	if len(seen) != 2 || seen[0] || seen[1] {
+		t.Fatalf("IsSignal values = %v, want [false false]", seen)
+	}
+}
+
 func marshalEntityBatch(t *testing.T, request map[string]any) string {
 	t.Helper()
 	raw, err := json.Marshal(request)

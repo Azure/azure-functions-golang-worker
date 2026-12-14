@@ -99,9 +99,9 @@ func (t *Tally) Add(n int) int {
 
 func (t *Tally) Get() int { return t.State().Value }
 
-// ReflectedEntity calls the mixed-case Tally entity with differently cased
-// entity and operation names, which the host and upstream match
-// case-insensitively.
+// ReflectedEntity calls the mixed-case Tally entity with a differently cased
+// entity name and operation name. Entity names resolve case-insensitively, and
+// reflected entity objects match operation names case-insensitively.
 func ReflectedEntity(ctx *task.OrchestrationContext) (any, error) {
 	id := api.NewEntityID("tALLY", string(ctx.ID))
 	if err := ctx.CallEntity(id, "ADD", task.WithEntityInput(4)).Await(nil); err != nil {
@@ -280,6 +280,7 @@ func StartReflectedEntity(w http.ResponseWriter, r *http.Request) {
 }
 
 // EntityCleanup empties an entity, then verifies CleanEntityStorage removes it.
+// Cleanup is hub-wide, so success is judged by this entity, not a global count.
 func EntityCleanup(w http.ResponseWriter, r *http.Request) {
 	client, ok := durabletask.ClientFromContext(r.Context())
 	if !ok {
@@ -290,43 +291,53 @@ func EntityCleanup(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	id := api.NewEntityID("counter", fmt.Sprintf("cleanup-%d", time.Now().UnixNano()))
-	for _, operation := range []string{"add", "reset"} {
-		if err := client.SignalEntity(ctx, id, operation, api.WithSignalInput(1)); err != nil {
-			http.Error(w, "signal entity: "+err.Error(), http.StatusInternalServerError)
-			return
+	fail := func(status int, step string, err error) {
+		http.Error(w, step+": "+err.Error(), status)
+	}
+	// waitFor polls the entity until done reports true.
+	waitFor := func(step string, done func(*api.EntityMetadata) bool, clean bool) bool {
+		for {
+			if clean {
+				if _, err := client.CleanEntityStorage(ctx); err != nil {
+					fail(http.StatusInternalServerError, "clean entity storage", err)
+					return false
+				}
+			}
+			metadata, err := client.GetEntity(ctx, id)
+			if err != nil {
+				fail(http.StatusInternalServerError, "get entity", err)
+				return false
+			}
+			if done(metadata) {
+				return true
+			}
+			select {
+			case <-ctx.Done():
+				fail(http.StatusGatewayTimeout, step, ctx.Err())
+				return false
+			case <-time.After(250 * time.Millisecond):
+			}
 		}
 	}
 
-	// The reset signal leaves a stateless entity behind, which cleanup removes.
-	removed := int32(0)
-	for removed == 0 {
-		result, err := client.CleanEntityStorage(ctx)
-		if err != nil {
-			http.Error(w, "clean entity storage: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
-		removed += result.EmptyEntitiesRemoved
-		select {
-		case <-ctx.Done():
-			http.Error(w, "timed out waiting for an empty entity to be cleaned", http.StatusGatewayTimeout)
-			return
-		case <-time.After(250 * time.Millisecond):
-		}
-	}
-
-	metadata, err := client.GetEntity(ctx, id)
-	if err != nil {
-		http.Error(w, "get entity: "+err.Error(), http.StatusInternalServerError)
+	if err := client.SignalEntity(ctx, id, "add", api.WithSignalInput(1)); err != nil {
+		fail(http.StatusInternalServerError, "signal add", err)
 		return
 	}
-	if metadata != nil {
-		http.Error(w, "entity still exists after cleanup", http.StatusInternalServerError)
+	if !waitFor("waiting for entity state", func(m *api.EntityMetadata) bool { return m != nil && m.HasState }, false) {
+		return
+	}
+	if err := client.SignalEntity(ctx, id, "reset"); err != nil {
+		fail(http.StatusInternalServerError, "signal reset", err)
+		return
+	}
+	// The reset leaves an empty entity, which cleanup must remove.
+	if !waitFor("waiting for entity cleanup", func(m *api.EntityMetadata) bool { return m == nil }, true) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]int32{"removed": removed})
+	_ = json.NewEncoder(w).Encode(map[string]string{"entity": id.String(), "status": "removed"})
 }
-
 func EntityManagement(w http.ResponseWriter, r *http.Request) {
 	client, ok := durabletask.ClientFromContext(r.Context())
 	if !ok {
