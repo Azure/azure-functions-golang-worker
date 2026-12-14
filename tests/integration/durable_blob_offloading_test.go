@@ -8,7 +8,11 @@ import (
 	"testing"
 )
 
-const durableBlobConnectionStringEnv = "DURABLE_TEST_BLOB_CONNECTION_STRING"
+const (
+	durableBlobConnectionStringEnv = "DURABLE_TEST_BLOB_CONNECTION_STRING"
+	durableDTSConnectionStringEnv  = "DURABLE_TEST_DTS_CONNECTION_STRING"
+	durableDTSTaskHubEnv           = "DURABLE_TEST_DTS_TASK_HUB"
+)
 
 type blobPayloadValue struct {
 	Value string `json:"value"`
@@ -126,12 +130,28 @@ func startDurableBlobApp(t *testing.T) *durableApp {
 	}
 
 	connectionString := os.Getenv(durableBlobConnectionStringEnv)
-	// This test explicitly opts its local host into the supplied Azurite or
-	// Azure account for durable state as well as the payload store. The worker
-	// middleware itself only enables offloading from DURABLE_TEST_BLOB_CONNECTION_STRING.
-	host, _ := startDurableHost(t, map[string]string{
-		"AzureWebJobsStorage":          connectionString,
-		durableBlobConnectionStringEnv: connectionString,
-	})
-	return &durableApp{t: t, baseURL: host.URL()}
+	host, _ := startDurableHost(t, blobHostEnvironment(connectionString, durableBlobConnectionStringEnv, connectionString))
+	return &durableApp{t: t, baseURL: host.URL(), hostLog: host.LogPath()}
+}
+
+// blobHostEnvironment explicitly opts the local host into the supplied Azurite
+// or Azure account for durable state and the payload store. The worker
+// middleware itself only enables offloading from payloadSetting. When
+// DURABLE_TEST_DTS_CONNECTION_STRING is set the host uses the Durable Task
+// Scheduler backend instead of Azure Storage, with the same payload store.
+func blobHostEnvironment(storage, payloadSetting, payloadValue string) map[string]string {
+	env := map[string]string{
+		"AzureWebJobsStorage": storage,
+		payloadSetting:        payloadValue,
+	}
+	if dts := os.Getenv(durableDTSConnectionStringEnv); dts != "" {
+		const extension = "AzureFunctionsJobHost__extensions__durableTask__"
+		env["DURABLE_TASK_SCHEDULER_CONNECTION_STRING"] = dts
+		env[extension+"storageProvider__type"] = "azureManaged"
+		env[extension+"storageProvider__connectionStringName"] = "DURABLE_TASK_SCHEDULER_CONNECTION_STRING"
+		if hub := os.Getenv(durableDTSTaskHubEnv); hub != "" {
+			env[extension+"hubName"] = hub
+		}
+	}
+	return env
 }
