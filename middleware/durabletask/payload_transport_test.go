@@ -122,6 +122,7 @@ func TestFunctionsPayloadEnvelopeAndCollisions(t *testing.T) {
 		`{"$durabletaskPayload":{"version":2,"reference":"blob:v2:value"}}`,
 		`{"$durabletaskPayload":{"version":1,"reference":"ordinary value"}}`,
 		`{"$durabletaskPayload":{"version":1,"reference":"blob:v2:value","unknown":1}}`,
+		`{"$durabletaskPayload":{"Version":1,"Reference":"blob:v2:value"}}`,
 		`{"$durabletaskPayload":{"version":1,"reference":"blob:v2:value"},"extra":true}`,
 	} {
 		if _, err := transformPayload(t.Context(), options, malformed, false); !errors.Is(err, api.ErrLargePayloadReference) {
@@ -239,6 +240,7 @@ func TestDisabledPayloadsKeepInlineObjectsWithReservedKey(t *testing.T) {
 		`{"$durabletaskPayload":"application object"}`,
 		`{"$durabletaskPayload":{"version":2,"reference":"blob:v2:value"}}`,
 		`{"$durabletaskPayload":{"version":1,"reference":"ordinary value"},"extra":true}`,
+		`{"$durabletaskPayload":{"Version":1,"Reference":"blob:v2:value"}}`,
 	} {
 		got, err := transformPayload(t.Context(), nil, value, false)
 		if err != nil || got != value {
