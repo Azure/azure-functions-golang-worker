@@ -229,6 +229,13 @@ func transformPayloadMessages(ctx context.Context, options *api.LargePayloadOpti
 		slots <- struct{}{}
 		workers.Go(func() {
 			defer func() { <-slots }()
+			// Store, resolver and token store are caller supplied, and this
+			// goroutine is outside the invocation's panic recovery.
+			defer func() {
+				if r := recover(); r != nil {
+					errs[i] = fmt.Errorf("durabletask: payload store panic: %v", r)
+				}
+			}()
 			values[i], errs[i] = transformPayload(ctx, options, field.value(), externalize)
 			if errs[i] == nil && externalize {
 				values[i], errs[i] = wrapPayloadReference(values[i], store)

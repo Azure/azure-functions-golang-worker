@@ -24,10 +24,15 @@ type functionsPayloadReference struct {
 	Reference string `json:"reference"`
 }
 
-// payloadObject parses value when it is a JSON object. The leading-byte check
-// keeps large non-object payloads from being scanned only to be rejected.
-func payloadObject(value string) (map[string]json.RawMessage, bool) {
+// envelopeObject parses value when it is a JSON object that could carry the
+// reserved envelope key. Cheap checks keep large application payloads from
+// being scanned only to be passed through. The escape check covers keys
+// written with a \u sequence, which JSON decodes to the same name.
+func envelopeObject(value string) (map[string]json.RawMessage, bool) {
 	if trimmed := strings.TrimLeft(value, " \t\r\n"); !strings.HasPrefix(trimmed, "{") {
+		return nil, false
+	}
+	if !strings.Contains(value, payloadEnvelopeKey) && !strings.Contains(value, `\u`) {
 		return nil, false
 	}
 	var object map[string]json.RawMessage
@@ -35,7 +40,7 @@ func payloadObject(value string) (map[string]json.RawMessage, bool) {
 }
 
 func rejectPayloadEnvelope(value string) error {
-	if object, ok := payloadObject(value); ok {
+	if object, ok := envelopeObject(value); ok {
 		if _, present := object[payloadEnvelopeKey]; present {
 			return fmt.Errorf("%w: %s is reserved for Functions payload references", api.ErrLargePayloadReference, payloadEnvelopeKey)
 		}
@@ -59,7 +64,7 @@ func wrapPayloadReference(value string, store api.LargePayloadTokenStore) (strin
 }
 
 func unwrapPayloadReference(value string, store api.LargePayloadTokenStore) (string, error) {
-	object, ok := payloadObject(value)
+	object, ok := envelopeObject(value)
 	raw, present := object[payloadEnvelopeKey]
 	if !ok || !present {
 		return value, nil
