@@ -319,21 +319,27 @@ func (m countingPayloadMarshaler) MarshalJSON() ([]byte, error) {
 	return []byte(fmt.Sprintf("%d", *m.calls)), nil
 }
 
-func TestLargePayloadInlineActivitySerializesOnce(t *testing.T) {
+func TestLargePayloadInlineActivityReturnsUnchangedValue(t *testing.T) {
 	calls := 0
 	options := memoryPayloadOptions(t)
 	options.ThresholdBytes = 128
 	d := Middleware(WithLargePayloads(options))
 	adapter := d.activityInputDecoder(func(context.Context) (any, error) {
-		return map[string]any{"nested": countingPayloadMarshaler{&calls}}, nil
+		return map[string]any{"nested": countingPayloadMarshaler{&calls}, "text": "plain"}, nil
 	})
 	output, err := adapter(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wire, err := json.Marshal(output)
-	if err != nil || string(wire) != `{"nested":1}` || calls != 1 {
-		t.Fatalf("inline serialization=%s calls=%d error=%v", wire, calls, err)
+	if _, raw := output.(json.RawMessage); raw {
+		t.Fatalf("inline output was pre-serialized as %T, which changes the worker's wire type", output)
+	}
+	if calls != 1 {
+		t.Fatalf("adapter measured the output with %d marshals, want 1", calls)
+	}
+	text := d.activityInputDecoder(func(context.Context) (string, error) { return "plain", nil })
+	if output, err := text(t.Context(), nil); err != nil || output != "plain" {
+		t.Fatalf("inline string output = %#v, error %v, want unchanged string", output, err)
 	}
 }
 

@@ -150,16 +150,47 @@ func TestLargePayloadMessageTransformHonorsCancellation(t *testing.T) {
 	}
 }
 
-func TestPayloadObjectSkipsNonObjects(t *testing.T) {
-	for _, value := range []string{"", "[1]", `"text"`, "null", strings.Repeat("1", 1<<16)} {
-		if object, ok := payloadObject(value); ok || object != nil {
-			t.Errorf("payloadObject(%.16q) parsed a non-object", value)
+func TestLargePayloadMessageTransformConvertsStorePanicsToErrors(t *testing.T) {
+	options := memoryPayloadOptions(t)
+	message, _ := externalizedActions(t, options, 3)
+	before := proto.Clone(message)
+	options.Resolver = scriptedResolver{func(context.Context, string) ([]byte, error) { panic("boom") }}
+	err := transformPayloadMessage(t.Context(), options, message.ProtoReflect(), false)
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("error=%v, want the recovered panic", err)
+	}
+	if !proto.Equal(message, before) {
+		t.Fatal("failed transform modified the message")
+	}
+}
+
+func TestLargePayloadMiddlewareRejectsClientWithoutConnection(t *testing.T) {
+	handBuilt := &Client{}
+	if d := Middleware(WithClient(handBuilt), WithLargePayloads(nil)); d.client != handBuilt {
+		t.Fatal("disabling payloads replaced a hand-built client")
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("enabling payloads on a client without a connection did not fail at registration")
+		}
+	}()
+	Middleware(WithClient(handBuilt), WithLargePayloads(memoryPayloadOptions(t)))
+}
+
+func TestEnvelopeObjectSkipsPayloadsThatCannotCarryTheKey(t *testing.T) {
+	for _, value := range []string{"", "[1]", `"text"`, "null", `{"a":1}`, strings.Repeat("1", 1<<16), `{"$durabletaskPayload"`} {
+		if object, ok := envelopeObject(value); ok || object != nil {
+			t.Errorf("envelopeObject(%.24q) parsed a payload without the key", value)
 		}
 	}
-	if object, ok := payloadObject(" \n{\"a\":1}"); !ok || len(object) != 1 {
-		t.Errorf("object after leading whitespace not parsed: %v %t", object, ok)
+	for _, value := range []string{" \n{\"$durabletaskPayload\":1}", `{"\u0024durabletaskPayload":1}`} {
+		if object, ok := envelopeObject(value); !ok || len(object) != 1 {
+			t.Errorf("envelopeObject(%q) = %v %t", value, object, ok)
+		}
 	}
-	if _, ok := payloadObject("{"); ok {
-		t.Error("malformed object parsed")
+	for _, value := range []string{`{"\u0024durabletaskPayload":{"version":1,"reference":"blob:v2:x"}}`, `{"$durabletaskPayload":1}`} {
+		if err := rejectPayloadEnvelope(value); !errors.Is(err, api.ErrLargePayloadReference) {
+			t.Errorf("rejectPayloadEnvelope(%q)=%v", value, err)
+		}
 	}
 }
