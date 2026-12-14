@@ -429,6 +429,19 @@ func TestNormalizeFunctionsEntityHistory_RejectsMalformedEntityMessages(t *testi
 	assertHistoryEventType(t, event, "entityOperationCalled")
 }
 
+func TestParseFunctionsEntityID(t *testing.T) {
+	for _, valid := range []string{"@counter@key", "@counter@", "@counter@a@b"} {
+		if got, err := parseFunctionsEntityID(valid); err != nil || got != valid {
+			t.Errorf("parseFunctionsEntityID(%q) = %q, %v; want it accepted", valid, got, err)
+		}
+	}
+	for _, invalid := range []string{"", "counter@key", "@@key", "@counter", "@"} {
+		if _, err := parseFunctionsEntityID(invalid); err == nil {
+			t.Errorf("parseFunctionsEntityID(%q) accepted, want error", invalid)
+		}
+	}
+}
+
 func historyEventFromJSON(t *testing.T, event map[string]any) protoreflect.Message {
 	t.Helper()
 	return newHistoryEventMessage(t, marshalHistoryEvent(t, event))

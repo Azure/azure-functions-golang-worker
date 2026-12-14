@@ -2,7 +2,6 @@ package durabletask
 
 import (
 	"context"
-	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -136,7 +135,9 @@ func wrapEntityFactory(factory EntityFactory) task.EntityFactory {
 			return task.EntityBatch{}, err
 		}
 		if batch.Handler == nil {
-			return task.EntityBatch{}, fmt.Errorf("entity factory returned a nil handler")
+			// Upstream ignores a batch returned with an error, so return a nil Entity
+			// to let it run Close and report the missing implementation.
+			return task.EntityBatch{Close: batch.Close}, nil
 		}
 
 		info := entityBatchInfoFromContext(upstreamContext.Context)

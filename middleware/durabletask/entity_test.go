@@ -241,6 +241,21 @@ func TestEntityFactoryProvidesBatchMetadataAndCleanup(t *testing.T) {
 	}
 }
 
+func TestEntityFactoryNilHandlerClosesBatchAndFails(t *testing.T) {
+	closed := false
+	d := Middleware(WithEntityFactory("counter", func(EntityFactoryContext) (EntityBatch, error) {
+		return EntityBatch{Close: func(context.Context) error {
+			closed = true
+			return nil
+		}}, nil
+	}))
+
+	_, err := runEntityBatch(context.Background(), d.registry, marshalEntityBatch(t, map[string]any{"instanceId": "@counter@key"}))
+	if err == nil || !closed {
+		t.Fatalf("nil handler error = %v, closed = %t; want error and Close called", err, closed)
+	}
+}
+
 func marshalEntityBatch(t *testing.T, request map[string]any) string {
 	t.Helper()
 	raw, err := json.Marshal(request)

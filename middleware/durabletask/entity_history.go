@@ -301,7 +301,7 @@ func parseFunctionsEntityID(value string) (string, error) {
 		return "", fmt.Errorf("invalid Functions entity ID %q", value)
 	}
 	separator := strings.Index(value[1:], "@")
-	if separator < 1 || separator == len(value[1:])-1 {
+	if separator < 1 {
 		return "", fmt.Errorf("invalid Functions entity ID %q", value)
 	}
 	return value, nil
