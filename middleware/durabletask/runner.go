@@ -274,7 +274,7 @@ func executeOrchestrator[E, EP, ES any, PE interface {
 	instanceID string,
 	pastEvents, newEvents [][]byte,
 	entityParameters []byte,
-	payloadOptions ...*api.LargePayloadOptions,
+	payloads *api.LargePayloadOptions,
 ) (*task.ExecutionResults, error) {
 	past, err := unmarshalEvents[E, PE](pastEvents)
 	if err != nil {
@@ -294,16 +294,8 @@ func executeOrchestrator[E, EP, ES any, PE interface {
 	if err != nil {
 		return nil, fmt.Errorf("normalize Functions entity history: %w", err)
 	}
-	var payloads *api.LargePayloadOptions
-	if len(payloadOptions) != 0 {
-		payloads = payloadOptions[0]
-	}
-	for _, events := range [][]PE{past, next} {
-		for _, event := range events {
-			if err := transformPayloadMessage(ctx, payloads, event.ProtoReflect(), false); err != nil {
-				return nil, err
-			}
-		}
+	if err := transformPayloadMessages(ctx, payloads, append(reflectedEvents(past), reflectedEvents(next)...), false); err != nil {
+		return nil, err
 	}
 
 	var parameters *EP

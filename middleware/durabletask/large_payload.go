@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/microsoft/durabletask-go/api"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -196,38 +197,106 @@ var payloadFields = map[protoreflect.Name][]protoreflect.Name{
 	"EntityMetadata":                         {"serializedState"},
 }
 
+// maxConcurrentPayloadOperations caps simultaneous store requests for one
+// message tree, matching upstream's bounded transport transformation.
+const maxConcurrentPayloadOperations = 8
+
 func transformPayloadMessage(ctx context.Context, options *api.LargePayloadOptions, message protoreflect.Message, externalize bool) error {
-	return visitPayloadFields(message, func(value string) (string, error) {
-		transformed, err := transformPayload(ctx, options, value, externalize)
-		if err != nil || !externalize {
-			return transformed, err
-		}
-		var store api.LargePayloadTokenStore
-		if options != nil {
-			store = options.TokenStore
-		}
-		return wrapPayloadReference(transformed, store)
-	})
+	return transformPayloadMessages(ctx, options, []protoreflect.Message{message}, externalize)
 }
 
-func visitPayloadFields(message protoreflect.Message, transform func(string) (string, error)) error {
+// transformPayloadMessages transforms every payload field of messages with
+// bounded concurrency so a replayed history does not fetch blobs one by one.
+// Results are applied only after all succeed, and the failure of the earliest
+// field in message order is returned, which keeps errors deterministic.
+func transformPayloadMessages(ctx context.Context, options *api.LargePayloadOptions, messages []protoreflect.Message, externalize bool) error {
+	var fields []payloadField
+	for _, message := range messages {
+		var err error
+		if fields, err = collectPayloadFields(fields, message); err != nil {
+			return err
+		}
+	}
+	var store api.LargePayloadTokenStore
+	if options != nil {
+		store = options.TokenStore
+	}
+	values := make([]string, len(fields))
+	errs := make([]error, len(fields))
+	var workers sync.WaitGroup
+	slots := make(chan struct{}, maxConcurrentPayloadOperations)
+	for i, field := range fields {
+		slots <- struct{}{}
+		workers.Go(func() {
+			defer func() { <-slots }()
+			values[i], errs[i] = transformPayload(ctx, options, field.value(), externalize)
+			if errs[i] == nil && externalize {
+				values[i], errs[i] = wrapPayloadReference(values[i], store)
+			}
+		})
+	}
+	workers.Wait()
+	for i, field := range fields {
+		if errs[i] != nil {
+			return field.wrap(errs[i])
+		}
+	}
+	for i, field := range fields {
+		field.set(values[i])
+	}
+	return nil
+}
+
+// rewritePayloadFields sequentially replaces each payload field of message with
+// the transform's result. It is for cheap, CPU-only wire adaptation.
+func rewritePayloadFields(message protoreflect.Message, transform func(string) (string, error)) error {
+	fields, err := collectPayloadFields(nil, message)
+	if err != nil {
+		return err
+	}
+	for _, field := range fields {
+		value, err := transform(field.value())
+		if err != nil {
+			return field.wrap(err)
+		}
+		field.set(value)
+	}
+	return nil
+}
+
+// payloadField is one populated StringValue payload inside a message tree.
+type payloadField struct {
+	message protoreflect.Message
+	field   protoreflect.FieldDescriptor
+}
+
+func (f payloadField) wrapper() protoreflect.Message { return f.message.Get(f.field).Message() }
+
+func (f payloadField) valueField() protoreflect.FieldDescriptor {
+	return f.wrapper().Descriptor().Fields().ByName("value")
+}
+
+func (f payloadField) value() string { return f.wrapper().Get(f.valueField()).String() }
+
+func (f payloadField) set(value string) {
+	f.wrapper().Set(f.valueField(), protoreflect.ValueOfString(value))
+}
+
+func (f payloadField) wrap(err error) error {
+	return fmt.Errorf("durabletask: transform %s.%s: %w", f.message.Descriptor().Name(), f.field.Name(), err)
+}
+
+func collectPayloadFields(fields []payloadField, message protoreflect.Message) ([]payloadField, error) {
 	for _, name := range payloadFields[message.Descriptor().Name()] {
 		field := message.Descriptor().Fields().ByName(name)
 		if field == nil || field.Message() == nil || field.Message().FullName() != "google.protobuf.StringValue" {
-			return fmt.Errorf("durabletask: upstream payload field %s.%s is not a string wrapper", message.Descriptor().FullName(), name)
+			return nil, fmt.Errorf("durabletask: upstream payload field %s.%s is not a string wrapper", message.Descriptor().FullName(), name)
 		}
-		if !message.Has(field) {
-			continue
+		if message.Has(field) {
+			fields = append(fields, payloadField{message, field})
 		}
-		wrapper := message.Get(field).Message()
-		valueField := wrapper.Descriptor().Fields().ByName("value")
-		value, err := transform(wrapper.Get(valueField).String())
-		if err != nil {
-			return fmt.Errorf("durabletask: transform %s.%s: %w", message.Descriptor().Name(), name, err)
-		}
-		wrapper.Set(valueField, protoreflect.ValueOfString(value))
 	}
-	var transformErr error
+	var err error
 	message.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
 		if field.Kind() != protoreflect.MessageKind || field.IsMap() ||
 			field.Message().FullName() == "google.protobuf.StringValue" {
@@ -235,15 +304,13 @@ func visitPayloadFields(message protoreflect.Message, transform func(string) (st
 		}
 		if field.IsList() {
 			list := value.List()
-			for i := 0; i < list.Len(); i++ {
-				if transformErr = visitPayloadFields(list.Get(i).Message(), transform); transformErr != nil {
-					return false
-				}
+			for i := 0; i < list.Len() && err == nil; i++ {
+				fields, err = collectPayloadFields(fields, list.Get(i).Message())
 			}
 		} else {
-			transformErr = visitPayloadFields(value.Message(), transform)
+			fields, err = collectPayloadFields(fields, value.Message())
 		}
-		return transformErr == nil
+		return err == nil
 	})
-	return transformErr
+	return fields, err
 }

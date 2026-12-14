@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/microsoft/durabletask-go/api"
 	"google.golang.org/grpc"
@@ -23,18 +24,21 @@ type functionsPayloadReference struct {
 	Reference string `json:"reference"`
 }
 
-func hasPayloadEnvelope(value string) bool {
-	var object map[string]json.RawMessage
-	if json.Unmarshal([]byte(value), &object) != nil {
-		return false
+// payloadObject parses value when it is a JSON object. The leading-byte check
+// keeps large non-object payloads from being scanned only to be rejected.
+func payloadObject(value string) (map[string]json.RawMessage, bool) {
+	if trimmed := strings.TrimLeft(value, " \t\r\n"); !strings.HasPrefix(trimmed, "{") {
+		return nil, false
 	}
-	_, present := object[payloadEnvelopeKey]
-	return present
+	var object map[string]json.RawMessage
+	return object, json.Unmarshal([]byte(value), &object) == nil && object != nil
 }
 
 func rejectPayloadEnvelope(value string) error {
-	if hasPayloadEnvelope(value) {
-		return fmt.Errorf("%w: %s is reserved for Functions payload references", api.ErrLargePayloadReference, payloadEnvelopeKey)
+	if object, ok := payloadObject(value); ok {
+		if _, present := object[payloadEnvelopeKey]; present {
+			return fmt.Errorf("%w: %s is reserved for Functions payload references", api.ErrLargePayloadReference, payloadEnvelopeKey)
+		}
 	}
 	return nil
 }
@@ -55,12 +59,9 @@ func wrapPayloadReference(value string, store api.LargePayloadTokenStore) (strin
 }
 
 func unwrapPayloadReference(value string, store api.LargePayloadTokenStore) (string, error) {
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(value), &object); err != nil || object == nil {
-		return value, nil
-	}
+	object, ok := payloadObject(value)
 	raw, present := object[payloadEnvelopeKey]
-	if !present {
+	if !ok || !present {
 		return value, nil
 	}
 	var reference functionsPayloadReference
@@ -150,7 +151,7 @@ func (s functionsPayloadStream) RecvMsg(message any) error {
 }
 
 func transformPayloadWireMessage(message protoreflect.Message, outgoing bool, store api.LargePayloadTokenStore) error {
-	return visitPayloadFields(message, func(value string) (string, error) {
+	return rewritePayloadFields(message, func(value string) (string, error) {
 		if outgoing {
 			return wrapPayloadReference(value, store)
 		}
