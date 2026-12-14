@@ -13,7 +13,7 @@ func registrationTestOrchestrator(*task.OrchestrationContext) (any, error) { ret
 
 func registrationTestActivity(_ context.Context, name string) (string, error) { return name, nil }
 
-func registrationTestEntity(*EntityContext) (any, error) { return nil, nil }
+func registrationTestEntity(*task.EntityContext) (any, error) { return nil, nil }
 
 // appHasFunction reports whether the app indexed a function under name.
 func appHasFunction(app *sdk.App, name string) bool {

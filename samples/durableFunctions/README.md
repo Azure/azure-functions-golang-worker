@@ -38,7 +38,8 @@ registers a `counter` **entity**, with two more orchestrations that use it.
   deterministic.
 - **Activities** are ordinary functions (input in, result out) and run
   through the normal worker pipeline, so non-deterministic code is fine.
-- **Entities** register with `durable.Entity(name, handler)`. The handler runs
+- **Entities** register with `durable.Entity(name, fn)`, where `fn` is upstream's
+  `task.Entity`; `durable.EntityFactory` accepts reflected entity objects. The function runs
   once per operation in a batch and persists state with `SetState`. Orchestrators
   use the upstream `SignalEntity`, `LockEntities`, and `CallEntity`. The host
   must use `"entityMessageReorderWindowInMinutes": 0` (set in this sample's

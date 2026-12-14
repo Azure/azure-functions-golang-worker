@@ -51,7 +51,7 @@ func SayHello(_ context.Context, city string) (string, error) {
 }
 
 // Counter is a stateful entity used by the integration tests and sample.
-func Counter(ctx *durabletask.EntityContext) (any, error) {
+func Counter(ctx *task.EntityContext) (any, error) {
 	count := 0
 	if ctx.HasState() {
 		if err := ctx.GetState(&count); err != nil {
@@ -59,7 +59,7 @@ func Counter(ctx *durabletask.EntityContext) (any, error) {
 		}
 	}
 
-	switch ctx.OperationName {
+	switch ctx.Operation {
 	case "add":
 		var increment int
 		if err := ctx.GetInput(&increment); err != nil {
@@ -72,11 +72,46 @@ func Counter(ctx *durabletask.EntityContext) (any, error) {
 		return count, nil
 	case "get":
 		return count, nil
+	case "reset":
+		ctx.DeleteState()
+		return nil, nil
 	case "fail":
 		return nil, errors.New("intentional entity failure")
 	default:
-		return nil, fmt.Errorf("unknown counter operation %q", ctx.OperationName)
+		return nil, fmt.Errorf("unknown counter operation %q", ctx.Operation)
 	}
+}
+
+// TallyState is the durable state of the reflected Tally entity.
+type TallyState struct {
+	Value int `json:"value"`
+}
+
+// Tally is a reflected entity object. Its exported methods are operations.
+type Tally struct {
+	task.EntityObjectBase[TallyState]
+}
+
+func (t *Tally) Add(n int) int {
+	t.State().Value += n
+	return t.State().Value
+}
+
+func (t *Tally) Get() int { return t.State().Value }
+
+// ReflectedEntity calls the mixed-case Tally entity with differently cased
+// entity and operation names, which the host and upstream match
+// case-insensitively.
+func ReflectedEntity(ctx *task.OrchestrationContext) (any, error) {
+	id := api.NewEntityID("tALLY", string(ctx.ID))
+	if err := ctx.CallEntity(id, "ADD", task.WithEntityInput(4)).Await(nil); err != nil {
+		return nil, err
+	}
+	var value int
+	if err := ctx.CallEntity(id, "get").Await(&value); err != nil {
+		return nil, err
+	}
+	return value, nil
 }
 
 // EntitySignals sends both immediate and scheduled signals, then takes a
@@ -238,6 +273,58 @@ func StartEntitySignals(w http.ResponseWriter, r *http.Request) {
 
 func StartEntityFailure(w http.ResponseWriter, r *http.Request) {
 	startOrchestration(w, r, "EntityFailure")
+}
+
+func StartReflectedEntity(w http.ResponseWriter, r *http.Request) {
+	startOrchestration(w, r, "ReflectedEntity")
+}
+
+// EntityCleanup empties an entity, then verifies CleanEntityStorage removes it.
+func EntityCleanup(w http.ResponseWriter, r *http.Request) {
+	client, ok := durabletask.ClientFromContext(r.Context())
+	if !ok {
+		http.Error(w, "durable client unavailable", http.StatusInternalServerError)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+
+	id := api.NewEntityID("counter", fmt.Sprintf("cleanup-%d", time.Now().UnixNano()))
+	for _, operation := range []string{"add", "reset"} {
+		if err := client.SignalEntity(ctx, id, operation, api.WithSignalInput(1)); err != nil {
+			http.Error(w, "signal entity: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+
+	// The reset signal leaves a stateless entity behind, which cleanup removes.
+	removed := int32(0)
+	for removed == 0 {
+		result, err := client.CleanEntityStorage(ctx)
+		if err != nil {
+			http.Error(w, "clean entity storage: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		removed += result.EmptyEntitiesRemoved
+		select {
+		case <-ctx.Done():
+			http.Error(w, "timed out waiting for an empty entity to be cleaned", http.StatusGatewayTimeout)
+			return
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+
+	metadata, err := client.GetEntity(ctx, id)
+	if err != nil {
+		http.Error(w, "get entity: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if metadata != nil {
+		http.Error(w, "entity still exists after cleanup", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]int32{"removed": removed})
 }
 
 func EntityManagement(w http.ResponseWriter, r *http.Request) {
@@ -403,6 +490,7 @@ func main() {
 	durable.Orchestrator("ProcessExpense", ProcessExpense)
 	durable.Orchestrator("EntitySignals", EntitySignals)
 	durable.Orchestrator("EntityFailure", EntityFailure)
+	durable.Orchestrator("ReflectedEntity", ReflectedEntity)
 
 	durable.Activity("SayHello", SayHello)
 	durable.Activity("ValidateReceipt", ValidateReceipt)
@@ -410,6 +498,8 @@ func main() {
 	durable.Activity("CheckBudget", CheckBudget)
 	durable.Activity("RecordDecision", RecordDecision)
 	durable.Entity("counter", Counter)
+	durable.EntityFactory("Tally", task.NewEntityObjectFactory[TallyState, *Tally](
+		func(task.EntityFactoryContext) (*Tally, error) { return &Tally{}, nil }))
 
 	configureLifecycleProbe(app, durable)
 	if !configureOrderingProbe(app, durable) {
@@ -424,6 +514,12 @@ func main() {
 		durabletask.ClientInput())
 	app.HTTP("StartEntityFailure", StartEntityFailure,
 		sdk.WithMethods("post"), sdk.WithRoute("entity-failure"), sdk.WithAuth("anonymous"),
+		durabletask.ClientInput())
+	app.HTTP("StartReflectedEntity", StartReflectedEntity,
+		sdk.WithMethods("post"), sdk.WithRoute("reflected-entity"), sdk.WithAuth("anonymous"),
+		durabletask.ClientInput())
+	app.HTTP("EntityCleanup", EntityCleanup,
+		sdk.WithMethods("post"), sdk.WithRoute("entity-cleanup"), sdk.WithAuth("anonymous"),
 		durabletask.ClientInput())
 	app.HTTP("EntityManagement", EntityManagement,
 		sdk.WithMethods("post"), sdk.WithRoute("entity-management"), sdk.WithAuth("anonymous"),

@@ -61,15 +61,15 @@ func WithActivity(name string, fn any) Option {
 	return func(d *Durable) { d.Activity(name, fn) }
 }
 
-// WithEntity registers a Functions-compatible entity operation handler under
-// name. Equivalent to calling [Durable.Entity] after construction.
-func WithEntity(name string, handler EntityOperationHandler) Option {
-	return func(d *Durable) { d.Entity(name, handler) }
+// WithEntity registers an entity function under name. Equivalent to calling
+// [Durable.Entity] after construction.
+func WithEntity(name string, e task.Entity) Option {
+	return func(d *Durable) { d.Entity(name, e) }
 }
 
-// WithEntityFactory registers a factory that creates an entity handler for
-// each batch. Equivalent to calling [Durable.EntityFactory] after construction.
-func WithEntityFactory(name string, factory EntityFactory) Option {
+// WithEntityFactory registers an entity factory under name. Equivalent to
+// calling [Durable.EntityFactory] after construction.
+func WithEntityFactory(name string, factory task.EntityFactory) Option {
 	return func(d *Durable) { d.EntityFactory(name, factory) }
 }
 
@@ -171,42 +171,45 @@ func (d *Durable) Activity(name string, fn any) *Durable {
 	return d
 }
 
-// Entity registers a Functions-compatible entity operation handler under
-// name. The handler is called once for each operation in a host-delivered
-// batch, in order. State changes and emitted actions are committed by the
-// durabletask-go executor and returned to the Functions host.
+// Entity registers an entity function under name and returns the receiver for
+// chaining. The function uses the durabletask-go programming model
+// (task.EntityContext: state, signals, orchestration starts) and is called once
+// for each operation in a host-delivered batch, in order. State changes and
+// emitted actions are committed by the durabletask-go executor and returned to
+// the Functions host. Entity names are case-insensitive.
 //
-// The Functions entity-trigger protocol does not include whether an operation
-// was sent as a call or a signal. Accordingly, EntityContext deliberately
-// exposes no IsSignal property, unlike durabletask-go's native EntityContext.
+// The Functions entity-trigger protocol does not say whether an operation was
+// sent as a call or a signal, so task.EntityContext.IsSignal is always false.
 // Handler results are returned to the host, which uses them only for calls.
 //
-// Panics if name is already registered, handler is nil, or registration has
-// been sealed by app.Use.
-func (d *Durable) Entity(name string, handler EntityOperationHandler) *Durable {
+// Panics if name is invalid or already registered, e is nil, or registration
+// has been sealed by app.Use.
+func (d *Durable) Entity(name string, e task.Entity) *Durable {
 	d.mustBeOpen("Entity", name)
-	if handler == nil {
-		panic(fmt.Sprintf("durabletask: entity %q handler must not be nil", name))
+	if err := d.registry.AddEntityN(name, e); err != nil {
+		panic(fmt.Sprintf("durabletask: register entity %q: %v", name, err))
 	}
-	return d.EntityFactory(name, func(EntityFactoryContext) (EntityBatch, error) {
-		return EntityBatch{Handler: handler}, nil
-	})
+	return d.provideEntity(name)
 }
 
-// EntityFactory registers a factory that creates a handler and optional batch
-// cleanup callback for each invocation. Factories may run concurrently for
-// distinct entity instances.
+// EntityFactory registers a factory that creates an entity implementation and
+// optional cleanup for each batch, such as one built with
+// [task.NewEntityObjectFactory]. Factories may run concurrently for distinct
+// entity instances. The IsSignal limitation described on [Durable.Entity]
+// applies.
 //
-// Panics if name is already registered, factory is nil, or registration has
-// been sealed by app.Use.
-func (d *Durable) EntityFactory(name string, factory EntityFactory) *Durable {
+// Panics if name is invalid or already registered, factory is nil, or
+// registration has been sealed by app.Use.
+func (d *Durable) EntityFactory(name string, factory task.EntityFactory) *Durable {
 	d.mustBeOpen("EntityFactory", name)
-	if factory == nil {
-		panic(fmt.Sprintf("durabletask: entity factory %q must not be nil", name))
-	}
-	if err := d.registry.AddEntityFactoryN(name, wrapEntityFactory(factory)); err != nil {
+	if err := d.registry.AddEntityFactoryN(name, factory); err != nil {
 		panic(fmt.Sprintf("durabletask: register entity factory %q: %v", name, err))
 	}
+	return d.provideEntity(name)
+}
+
+// provideEntity exposes a registered entity as an entityTrigger function.
+func (d *Durable) provideEntity(name string) *Durable {
 	d.provided = append(d.provided, sdk.FunctionRegistration{
 		Name: name,
 		Func: func(ctx context.Context, encoded string) (string, error) {

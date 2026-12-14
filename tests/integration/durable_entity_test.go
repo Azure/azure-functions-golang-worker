@@ -40,6 +40,29 @@ func TestDurableEntities(t *testing.T) {
 		}
 	})
 
+	t.Run("ReflectedEntityWithMixedCaseNames", func(t *testing.T) {
+		subApp := *app
+		subApp.t = t
+		instanceID := subApp.scheduleOrchestration("/api/reflected-entity", nil)
+		status := subApp.waitForCompletion(instanceID)
+		var value int
+		if err := json.Unmarshal(status.Output, &value); err != nil {
+			t.Fatalf("decode reflected entity value %s: %v", status.Output, err)
+		}
+		if value != 4 {
+			t.Fatalf("reflected entity value = %d, want 4", value)
+		}
+	})
+
+	t.Run("CleanEntityStorageRemovesEmptyEntity", func(t *testing.T) {
+		subApp := *app
+		subApp.t = t
+		status, body := subApp.post("/api/entity-cleanup", nil)
+		if status != 200 {
+			t.Fatalf("entity cleanup: expected status 200, got %d: %s", status, body)
+		}
+	})
+
 	t.Run("ManagementSignalAndQuery", func(t *testing.T) {
 		subApp := *app
 		subApp.t = t

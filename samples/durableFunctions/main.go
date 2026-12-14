@@ -77,7 +77,7 @@ func SayHello(_ context.Context, city string) (string, error) {
 }
 
 // Counter is a stateful entity whose state is an integer.
-func Counter(ctx *durabletask.EntityContext) (any, error) {
+func Counter(ctx *task.EntityContext) (any, error) {
 	count := 0
 	if ctx.HasState() {
 		if err := ctx.GetState(&count); err != nil {
@@ -85,7 +85,7 @@ func Counter(ctx *durabletask.EntityContext) (any, error) {
 		}
 	}
 
-	switch ctx.OperationName {
+	switch ctx.Operation {
 	case "add":
 		var increment int
 		if err := ctx.GetInput(&increment); err != nil {
@@ -99,7 +99,7 @@ func Counter(ctx *durabletask.EntityContext) (any, error) {
 	case "get":
 		return count, nil
 	default:
-		return nil, fmt.Errorf("unknown counter operation %q", ctx.OperationName)
+		return nil, fmt.Errorf("unknown counter operation %q", ctx.Operation)
 	}
 }
 

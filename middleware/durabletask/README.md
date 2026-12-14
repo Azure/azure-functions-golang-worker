@@ -104,20 +104,20 @@ app.Use(durabletask.Middleware(
 
 ## Entities
 
-Register a Functions entity with an operation handler. The host delivers each
+Register a Functions entity with a durabletask-go `task.Entity` function. The host delivers each
 serialized operation batch to the upstream durabletask-go executor, which
 applies operations in order and returns state changes, results, and emitted
 actions to the host:
 
 ```go
-func Counter(ctx *durabletask.EntityContext) (any, error) {
+func Counter(ctx *task.EntityContext) (any, error) {
 	count := 0
 	if ctx.HasState() {
 		if err := ctx.GetState(&count); err != nil {
 			return nil, err
 		}
 	}
-	switch ctx.OperationName {
+	switch ctx.Operation {
 	case "add":
 		var increment int
 		if err := ctx.GetInput(&increment); err != nil {
@@ -131,17 +131,26 @@ func Counter(ctx *durabletask.EntityContext) (any, error) {
 	case "get":
 		return count, nil
 	default:
-		return nil, fmt.Errorf("unknown operation %q", ctx.OperationName)
+		return nil, fmt.Errorf("unknown operation %q", ctx.Operation)
 	}
 }
 ```
 
-`EntityContext` exposes the entity ID, operation name, request ID, batch
-position and size, state and input helpers, outgoing immediate or scheduled
-signals, and orchestration starts. `EntityFactory` can create a handler and
-cleanup callback per batch. There is intentionally no reflected entity-method
-API; the Functions host invokes named operations through the explicit handler.
+Handlers receive upstream's `*task.EntityContext` unchanged, so state, input,
+signals, scheduled signals, and orchestration starts work as in durabletask-go.
+Entity and operation names are matched case-insensitively. For object-style
+entities, register a factory built with upstream's reflection helpers:
 
+```go
+type Tally struct{ task.EntityObjectBase[int] }
+
+func (t *Tally) Add(n int) int { *t.State() += n; return *t.State() }
+
+d.EntityFactory("Tally", task.NewEntityObjectFactory[int, *Tally](
+	func(task.EntityFactoryContext) (*Tally, error) { return &Tally{}, nil }))
+```
+
+`task.NewEntityFor[S]()` registers state-dispatched operations with `d.Entity`.
 Orchestrations can use durabletask-go's entity calls, signals, and locks. The
 adapter translates the Functions host's legacy event history during replay.
 Configure the host's `entityMessageReorderWindowInMinutes` to `0` for
@@ -152,15 +161,14 @@ The host's default rollback behavior is supported; setting
 `rollbackEntityOperationsOnExceptions` to `false` is rejected.
 
 The Functions entity batch does not identify whether an operation arrived as a
-call or a signal. Accordingly, `EntityContext` does not expose
-durabletask-go's `IsSignal`; entity handlers must not rely on distinguishing
-those request types. The host still routes calls and signals, and uses results
+call or a signal. Accordingly, `task.EntityContext.IsSignal` is always `false`;
+entity handlers must not rely on distinguishing those request types. The host still routes calls and signals, and uses results
 only for calls. In orchestration history, the adapter uses the upstream
 operation-sent event only as an action acknowledgement; it does not infer
 call-versus-signal metadata for entity handlers.
 
-The inherited management client exposes `SignalEntity`, `GetEntity`, and
-`QueryEntities` unchanged. These are exercised against the Functions host's
+The inherited management client exposes `SignalEntity`, `GetEntity`,
+`QueryEntities`, and `CleanEntityStorage` unchanged. These are exercised against the Functions host's
 Azure Storage provider in the integration suite. Other providers must support
 the corresponding Durable Task gRPC methods.
 
@@ -286,7 +294,8 @@ build resolve the sample against the root module and fail.
   Upstream's protobuf messages are now internal. Replay still uses its task
   executor, with a wire-level request envelope and inferred history event types.
 - The Functions host entity protocol does not preserve upstream's
-  call-versus-signal `IsSignal` metadata. The entity API deliberately omits it.
+  call-versus-signal `IsSignal` metadata, so `task.EntityContext.IsSignal` is
+  always `false`.
 - Positive entity reorder windows and disabling entity-operation rollback are
   rejected because the pinned upstream executor cannot honor those settings.
 - **Extended sessions** are rejected by the host for non-.NET workers, so the

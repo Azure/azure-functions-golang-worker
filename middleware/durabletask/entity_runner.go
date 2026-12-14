@@ -50,14 +50,6 @@ func executeEntityBatch[Request, Response any, RequestPtr interface {
 	}
 
 	requestMessage := RequestPtr(request).ProtoReflect()
-	operationsField := requestMessage.Descriptor().Fields().ByName("operations")
-	if operationsField == nil || operationsField.Kind() != protoreflect.MessageKind || !operationsField.IsList() {
-		var zero ResponsePtr
-		return zero, fmt.Errorf("upstream entity batch request has no operations field")
-	}
-	ctx = context.WithValue(ctx, entityBatchInfoKey{}, &entityBatchInfo{
-		size: requestMessage.Get(operationsField).List().Len(),
-	})
 
 	if rollback, ok, err := entityBooleanProperty(requestMessage, "RollbackEntityOperationsOnExceptions"); err != nil {
 		var zero ResponsePtr

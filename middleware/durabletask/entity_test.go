@@ -19,7 +19,7 @@ import (
 
 func TestRunEntityBatch_PreservesOrderedStateAndResults(t *testing.T) {
 	d := Middleware()
-	d.Entity("counter", func(ctx *EntityContext) (any, error) {
+	d.Entity("counter", func(ctx *task.EntityContext) (any, error) {
 		var increment int
 		if err := ctx.GetInput(&increment); err != nil {
 			return nil, err
@@ -56,7 +56,7 @@ func TestRunEntityBatch_PreservesOrderedStateAndResults(t *testing.T) {
 }
 
 func TestRunEntityBatch_DistinguishesAbsentAndPresentEmptyState(t *testing.T) {
-	d := Middleware(WithEntity("presence", func(ctx *EntityContext) (any, error) {
+	d := Middleware(WithEntity("presence", func(ctx *task.EntityContext) (any, error) {
 		return ctx.HasState(), nil
 	}))
 
@@ -91,8 +91,8 @@ func TestRunEntityBatch_DistinguishesAbsentAndPresentEmptyState(t *testing.T) {
 }
 
 func TestRunEntityBatch_DeletesStateAndRollsBackFailedOperation(t *testing.T) {
-	d := Middleware(WithEntity("counter", func(ctx *EntityContext) (any, error) {
-		switch ctx.OperationName {
+	d := Middleware(WithEntity("counter", func(ctx *task.EntityContext) (any, error) {
+		switch ctx.Operation {
 		case "fail":
 			if err := ctx.SetState(99); err != nil {
 				return nil, err
@@ -112,7 +112,7 @@ func TestRunEntityBatch_DeletesStateAndRollsBackFailedOperation(t *testing.T) {
 			ctx.DeleteState()
 			return nil, nil
 		default:
-			return nil, fmt.Errorf("unexpected operation %q", ctx.OperationName)
+			return nil, fmt.Errorf("unexpected operation %q", ctx.Operation)
 		}
 	}))
 
@@ -145,7 +145,7 @@ func TestRunEntityBatch_DeletesStateAndRollsBackFailedOperation(t *testing.T) {
 
 func TestRunEntityBatch_EmitsImmediateAndScheduledSignals(t *testing.T) {
 	scheduled := time.Date(2027, time.January, 2, 3, 4, 5, 0, time.UTC)
-	d := Middleware(WithEntity("counter", func(ctx *EntityContext) (any, error) {
+	d := Middleware(WithEntity("counter", func(ctx *task.EntityContext) (any, error) {
 		id := api.NewEntityID("counter", "destination")
 		if err := ctx.SignalEntity(id, "immediate", 1); err != nil {
 			return nil, err
@@ -176,7 +176,7 @@ func TestRunEntityBatch_EmitsImmediateAndScheduledSignals(t *testing.T) {
 }
 
 func TestRunEntityBatch_RejectsMalformedAndUnsupportedRequests(t *testing.T) {
-	d := Middleware(WithEntity("counter", func(*EntityContext) (any, error) { return nil, nil }))
+	d := Middleware(WithEntity("counter", func(*task.EntityContext) (any, error) { return nil, nil }))
 	for _, test := range []struct {
 		name    string
 		encoded string
@@ -207,55 +207,55 @@ func TestRunEntityBatch_RejectsMalformedAndUnsupportedRequests(t *testing.T) {
 	}
 }
 
-func TestEntityFactoryProvidesBatchMetadataAndCleanup(t *testing.T) {
-	var positions []int
-	var size int
-	closed := false
-	d := Middleware(WithEntityFactory("counter", func(factoryCtx EntityFactoryContext) (EntityBatch, error) {
-		if factoryCtx.ID.Name != "counter" || factoryCtx.ID.Key != "key" {
-			t.Fatalf("factory entity ID = %v", factoryCtx.ID)
-		}
-		return EntityBatch{
-			Handler: func(ctx *EntityContext) (any, error) {
-				positions = append(positions, ctx.BatchPosition)
-				size = ctx.BatchSize
-				return nil, nil
-			},
-			Close: func(context.Context) error {
-				closed = true
-				return nil
-			},
-		}, nil
-	}))
+type reflectedCounterState struct {
+	Value int `json:"value"`
+}
 
+type reflectedCounter struct {
+	task.EntityObjectBase[reflectedCounterState]
+	closed *bool
+}
+
+func (c *reflectedCounter) Add(n int) int {
+	c.State().Value += n
+	return c.State().Value
+}
+
+func (c *reflectedCounter) CloseEntityBatch(context.Context) error {
+	*c.closed = true
+	return nil
+}
+
+func TestEntityFactorySupportsReflectedObjectsAndCleanup(t *testing.T) {
+	closed := false
+	d := Middleware(WithEntityFactory("Counter", task.NewEntityObjectFactory[reflectedCounterState, *reflectedCounter](
+		func(factoryCtx task.EntityFactoryContext) (*reflectedCounter, error) {
+			if factoryCtx.ID.Name != "counter" || factoryCtx.ID.Key != "key" {
+				t.Fatalf("factory entity ID = %v", factoryCtx.ID)
+			}
+			return &reflectedCounter{closed: &closed}, nil
+		},
+	)))
+
+	// Operation and entity names are matched case-insensitively.
 	encoded := marshalEntityBatch(t, map[string]any{
 		"instanceId": "@counter@key",
 		"operations": []any{
-			map[string]any{"operation": "one", "requestId": "9f9b09b2-adf8-4ca4-8a80-443574cb04ac"},
-			map[string]any{"operation": "two", "requestId": "e84081e1-b653-48ed-af1c-9aac92acbba0"},
+			map[string]any{"operation": "add", "requestId": "9f9b09b2-adf8-4ca4-8a80-443574cb04ac", "input": "2"},
+			map[string]any{"operation": "ADD", "requestId": "e84081e1-b653-48ed-af1c-9aac92acbba0", "input": "3"},
 		},
 	})
-	runAndDecodeEntityBatch(t, d.registry, encoded)
-	if fmt.Sprint(positions) != "[0 1]" || size != 2 || !closed {
-		t.Fatalf("factory metadata positions=%v size=%d closed=%t", positions, size, closed)
+	result := runAndDecodeEntityBatch(t, d.registry, encoded)
+	if got, want := entityResultStrings(t, result), []string{"2", "5"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("reflected operation results = %v, want %v", got, want)
+	}
+	if got := entityStringField(t, result, "entityState"); got != `{"value":5}` {
+		t.Fatalf("final entity state = %q", got)
+	}
+	if !closed {
+		t.Fatal("batch Close was not called")
 	}
 }
-
-func TestEntityFactoryNilHandlerClosesBatchAndFails(t *testing.T) {
-	closed := false
-	d := Middleware(WithEntityFactory("counter", func(EntityFactoryContext) (EntityBatch, error) {
-		return EntityBatch{Close: func(context.Context) error {
-			closed = true
-			return nil
-		}}, nil
-	}))
-
-	_, err := runEntityBatch(context.Background(), d.registry, marshalEntityBatch(t, map[string]any{"instanceId": "@counter@key"}))
-	if err == nil || !closed {
-		t.Fatalf("nil handler error = %v, closed = %t; want error and Close called", err, closed)
-	}
-}
-
 func marshalEntityBatch(t *testing.T, request map[string]any) string {
 	t.Helper()
 	raw, err := json.Marshal(request)
