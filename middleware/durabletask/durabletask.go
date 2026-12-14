@@ -103,7 +103,10 @@ func Middleware(opts ...Option) *Durable {
 	if !d.payloadsConfigured && d.client != nil {
 		d.largePayloads = d.client.largePayloads
 	}
-	if d.client != nil && d.payloadsConfigured {
+	if d.client != nil && d.payloadsConfigured && d.client.connection == nil && d.largePayloads != nil {
+		panic("durabletask: WithLargePayloads requires a Client created by NewClient or Dial")
+	}
+	if d.client != nil && d.payloadsConfigured && d.client.connection != nil {
 		// A separate view preserves caller ownership and configuration without
 		// mutating a client potentially shared with another middleware.
 		view := *d.client
@@ -317,9 +320,9 @@ func (d *Durable) activityInputDecoder(fn any) func(context.Context, []byte) (an
 			}
 			return json.RawMessage(wire), nil
 		}
-		// Reuse this serialization so custom marshalers run only once, even
-		// when the payload stays inline.
-		return json.RawMessage(serialized), nil
+		// The worker encodes the unchanged value exactly as it does when
+		// offloading is disabled, so only an actual reference changes the wire form.
+		return output, nil
 	}
 }
 
