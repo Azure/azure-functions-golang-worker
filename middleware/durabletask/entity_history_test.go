@@ -393,6 +393,26 @@ func TestNormalizeFunctionsEntityHistory_MapsHostFailureDetails(t *testing.T) {
 	}
 }
 
+func TestNormalizeFunctionsEntityHistory_PreservesDueTimeOfCappedSignal(t *testing.T) {
+	signalID := "30b57099-4f46-4875-963a-813de87aa6e7"
+	event := historyEventFromJSON(t, map[string]any{
+		"eventId": 1,
+		"eventSent": map[string]any{
+			"instanceId": "@counter@key",
+			"name":       "op@2027-01-08T00:00:00.0000000Z",
+			"input":      `{"op":"notify","signal":true,"id":"` + signalID + `","due":"2027-02-01T00:00:00Z"}`,
+		},
+	})
+	if _, err := normalizeFunctionsEntityHistory([]protoreflect.Message{event}, nil); err != nil {
+		t.Fatalf("normalize capped scheduled signal: %v", err)
+	}
+	signaled := historyEventPayload(event, "entityOperationSignaled")
+	due := signaled.Get(historyField(signaled, "scheduledTime")).Message()
+	if got := due.Get(historyField(due, "seconds")).Int(); got != time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC).Unix() {
+		t.Fatalf("scheduled time seconds = %d, want the original due time", got)
+	}
+}
+
 func TestNormalizeFunctionsEntityHistory_RejectsMalformedEntityMessages(t *testing.T) {
 	for _, test := range []struct {
 		name  string

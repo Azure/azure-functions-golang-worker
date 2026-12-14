@@ -170,8 +170,10 @@ func normalizeFunctionsEntitySend(
 			if err != nil {
 				return "", false, false, fmt.Errorf("parse scheduled Functions entity event name %q: %w", name, err)
 			}
-			if !request.Due.Equal(nameTime) {
-				return "", false, false, fmt.Errorf("Functions entity request due time does not match its scheduled event name")
+			// The host caps the event name time for long delays but keeps the
+			// original due time in the request, so the name may only be earlier.
+			if nameTime.After(*request.Due) {
+				return "", false, false, fmt.Errorf("Functions entity request due time is earlier than its scheduled event name")
 			}
 		} else if request.Due != nil {
 			return "", false, false, fmt.Errorf("Functions entity request due time does not match its scheduled event name")
