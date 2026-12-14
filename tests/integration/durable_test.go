@@ -73,6 +73,7 @@ type durableApp struct {
 	t       *testing.T
 	baseURL string
 	restart func(*testing.T) string
+	hostLog string
 }
 
 var durableHTTPClient = &http.Client{Timeout: 70 * time.Second}

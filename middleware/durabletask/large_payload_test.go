@@ -21,7 +21,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-func memoryPayloadOptions(t *testing.T) *api.LargePayloadOptions {
+func memoryPayloadOptions(t testing.TB) *api.LargePayloadOptions {
 	t.Helper()
 	store := payload.NewMemoryStore()
 	options, err := api.NormalizeLargePayloadOptions(&api.LargePayloadOptions{
