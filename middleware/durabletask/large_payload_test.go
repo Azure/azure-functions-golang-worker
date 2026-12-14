@@ -498,6 +498,52 @@ func TestLargePayloadOrchestrationAndEntityAdapters(t *testing.T) {
 	}
 }
 
+// The registered trigger function, not just runEntityBatch, must carry the
+// payload options for factory-created entities.
+func TestLargePayloadRegisteredFactoryEntity(t *testing.T) {
+	options := memoryPayloadOptions(t)
+	d := Middleware(WithLargePayloads(options), WithEntityFactory("echo", func(task.EntityFactoryContext) (task.EntityBatch, error) {
+		return task.EntityBatch{Entity: func(ctx *task.EntityContext) (any, error) {
+			var input string
+			if err := ctx.GetInput(&input); err != nil {
+				return nil, err
+			}
+			return input, ctx.SetState(input)
+		}}, nil
+	}))
+	value := `"factory entity value"`
+	token, err := transformPayload(t.Context(), options, value, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := marshalEntityBatch(t, map[string]any{
+		"instanceId": "@echo@key",
+		"operations": []any{map[string]any{"operation": "echo", "requestId": "75c3c988-b119-46da-b267-6f1b9d7ac930", "input": token}},
+	})
+	registrations := d.ProvidedFunctions()
+	if len(registrations) != 1 {
+		t.Fatalf("registered functions = %d, want 1", len(registrations))
+	}
+	result, err := registrations[0].Func.(func(context.Context, string) (string, error))(t.Context(), encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := base64.StdEncoding.DecodeString(result)
+	message := newProto(t, "EntityBatchResult")
+	if err := proto.Unmarshal(raw, message); err != nil {
+		t.Fatal(err)
+	}
+	if !isFunctionsPayloadReference(t, stringWrapperField(message.ProtoReflect(), "entityState")) {
+		t.Fatal("factory entity state was not offloaded")
+	}
+	if err := transformPayloadMessage(t.Context(), options, message.ProtoReflect(), false); err != nil {
+		t.Fatal(err)
+	}
+	if got := entityResultStrings(t, message.ProtoReflect()); len(got) != 1 || got[0] != value {
+		t.Fatalf("factory entity result=%v want %q", got, value)
+	}
+}
+
 func TestLargePayloadLegacyEntityReplay(t *testing.T) {
 	options := memoryPayloadOptions(t)
 	d := Middleware(WithLargePayloads(options), WithOrchestrator("CallEntity", func(ctx *task.OrchestrationContext) (any, error) {
