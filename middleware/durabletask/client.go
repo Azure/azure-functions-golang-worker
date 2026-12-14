@@ -102,7 +102,7 @@ func (c *Client) configurePayloads(options *api.LargePayloadOptions) {
 // including raw options which intentionally bypass the data converter.
 func payloadValidationOption[Request proto.Message, Option ~func(Request, api.DataConverter) error](_ Option) Option {
 	return func(request Request, _ api.DataConverter) error {
-		return visitPayloadFields(request.ProtoReflect(), func(value string) (string, error) {
+		return rewritePayloadFields(request.ProtoReflect(), func(value string) (string, error) {
 			return value, rejectPayloadEnvelope(value)
 		})
 	}
