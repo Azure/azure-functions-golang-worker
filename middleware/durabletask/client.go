@@ -93,7 +93,7 @@ func (c *Client) configurePayloads(options *api.LargePayloadOptions) {
 		converter = functionsPayloadConverter{converter}
 		store = options.TokenStore
 	}
-	c.TaskHubGrpcClient = dtclient.NewTaskHubGrpcClient(functionsPayloadConnection{ClientConnInterface: c.connection, tokenStore: store}, api.NewSlogLogger(slog.Default()),
+	c.TaskHubGrpcClient = dtclient.NewTaskHubGrpcClient(functionsPayloadConnection{ClientConnInterface: c.connection, tokenStore: store, strict: options != nil}, api.NewSlogLogger(slog.Default()),
 		dtclient.WithLargePayloads(options),
 		dtclient.WithDataConverter(converter))
 }
