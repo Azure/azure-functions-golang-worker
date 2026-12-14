@@ -451,7 +451,7 @@ func TestLargePayloadOrchestrationAndEntityAdapters(t *testing.T) {
 		t.Fatalf("orchestration output=%q want %q", got, value)
 	}
 
-	d.Entity("echo", func(ctx *EntityContext) (any, error) {
+	d.Entity("echo", func(ctx *task.EntityContext) (any, error) {
 		var input string
 		if err := ctx.GetInput(&input); err != nil {
 			return nil, err

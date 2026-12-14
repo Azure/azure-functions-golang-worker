@@ -247,14 +247,14 @@ func BlobInlineObjectEcho(_ context.Context, input inlinePayload) (inlinePayload
 	return input, nil
 }
 
-func BlobPayloadEntity(ctx *durabletask.EntityContext) (any, error) {
+func BlobPayloadEntity(ctx *task.EntityContext) (any, error) {
 	var state largePayload
 	if ctx.HasState() {
 		if err := ctx.GetState(&state); err != nil {
 			return nil, err
 		}
 	}
-	switch ctx.OperationName {
+	switch ctx.Operation {
 	case "set":
 		if err := ctx.GetInput(&state); err != nil {
 			return nil, err
@@ -266,6 +266,6 @@ func BlobPayloadEntity(ctx *durabletask.EntityContext) (any, error) {
 	case "get":
 		return state, nil
 	default:
-		return nil, fmt.Errorf("unknown payload entity operation %q", ctx.OperationName)
+		return nil, fmt.Errorf("unknown payload entity operation %q", ctx.Operation)
 	}
 }
