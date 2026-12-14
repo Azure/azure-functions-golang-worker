@@ -71,6 +71,16 @@ func (activityTriggerBinding) GetBindingType() bindings.BindingType {
 	return ActivityTriggerType
 }
 
+func (activityTriggerBinding) ToBinding() bindings.Binding {
+	return bindings.Binding{
+		Name:      activityParamName,
+		Type:      string(ActivityTriggerType),
+		Direction: "in",
+	}
+}
+
+// entityTriggerBinding is the [bindings.Bind] implementation for entity
+// functions.
 type entityTriggerBinding struct{}
 
 func (entityTriggerBinding) GetBindingType() bindings.BindingType {
@@ -81,14 +91,6 @@ func (entityTriggerBinding) ToBinding() bindings.Binding {
 	return bindings.Binding{
 		Name:      entityParamName,
 		Type:      string(EntityTriggerType),
-		Direction: "in",
-	}
-}
-
-func (activityTriggerBinding) ToBinding() bindings.Binding {
-	return bindings.Binding{
-		Name:      activityParamName,
-		Type:      string(ActivityTriggerType),
 		Direction: "in",
 	}
 }

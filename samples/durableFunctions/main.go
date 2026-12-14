@@ -425,6 +425,8 @@ func main() {
 	durable.Activity("CheckPolicy", CheckPolicy)
 	durable.Activity("CheckBudget", CheckBudget)
 	durable.Activity("RecordDecision", RecordDecision)
+
+	// Entities.
 	durable.Entity("counter", Counter)
 
 	app.Use(durable)

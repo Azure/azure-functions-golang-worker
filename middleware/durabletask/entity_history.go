@@ -28,7 +28,6 @@ type functionsEntityRequest struct {
 	Input        *string             `json:"input"`
 	ID           string              `json:"id"`
 	Parent       string              `json:"parent"`
-	ParentExec   string              `json:"parentExecution"`
 	Due          *time.Time          `json:"due"`
 	LockSet      []functionsEntityID `json:"lockset"`
 	LockPosition int                 `json:"pos"`
@@ -64,47 +63,44 @@ func normalizeFunctionsEntityHistory(past, next []protoreflect.Message) (bool, e
 
 	for _, events := range [][]protoreflect.Message{past, next} {
 		for _, event := range events {
-			eventMessage := event
-			switch eventFieldName(eventMessage) {
-			case "eventSent":
-				sent := eventMessage.Get(eventField(eventMessage, "eventSent")).Message()
-				if !strings.HasPrefix(stringField(sent, "instanceId"), "@") {
-					continue
-				}
-				requestID, isLock, isEntity, err := normalizeFunctionsEntitySend(eventMessage, sent)
-				if err != nil {
-					return false, err
-				}
-				if isEntity {
-					changed = true
-					if isLock {
-						lockIDs[requestID] = struct{}{}
-					} else {
-						operationIDs[requestID] = struct{}{}
-					}
-				}
+			if eventFieldName(event) != "eventSent" {
+				continue
+			}
+			sent := event.Get(eventField(event, "eventSent")).Message()
+			if !strings.HasPrefix(stringField(sent, "instanceId"), "@") {
+				continue
+			}
+			requestID, isLock, isEntity, err := normalizeFunctionsEntitySend(event, sent)
+			if err != nil {
+				return false, err
+			}
+			if !isEntity {
+				continue
+			}
+			changed = true
+			if isLock {
+				lockIDs[requestID] = struct{}{}
+			} else {
+				operationIDs[requestID] = struct{}{}
 			}
 		}
 	}
 
 	for _, events := range [][]protoreflect.Message{past, next} {
 		for _, event := range events {
-			eventMessage := event
-			switch eventFieldName(eventMessage) {
-			case "eventRaised":
-				raised := eventMessage.Get(eventField(eventMessage, "eventRaised")).Message()
-				name := strings.ToLower(stringField(raised, "name"))
-				if _, ok := operationIDs[name]; ok {
-					if err := normalizeFunctionsEntityResponse(eventMessage, raised, name); err != nil {
-						return false, err
-					}
-					changed = true
-				} else if _, ok := lockIDs[name]; ok {
-					if err := normalizeFunctionsEntityLockGrant(eventMessage, name); err != nil {
-						return false, err
-					}
-					changed = true
+			if eventFieldName(event) != "eventRaised" {
+				continue
+			}
+			raised := event.Get(eventField(event, "eventRaised")).Message()
+			name := strings.ToLower(stringField(raised, "name"))
+			if _, ok := operationIDs[name]; ok {
+				if err := normalizeFunctionsEntityResponse(event, raised, name); err != nil {
+					return false, err
 				}
+				changed = true
+			} else if _, ok := lockIDs[name]; ok {
+				normalizeFunctionsEntityLockGrant(event, name)
+				changed = true
 			}
 		}
 	}
@@ -268,11 +264,10 @@ func setFunctionsEntityFailureDetails(target protoreflect.Message, details *func
 	return nil
 }
 
-func normalizeFunctionsEntityLockGrant(event protoreflect.Message, criticalSectionID string) error {
+func normalizeFunctionsEntityLockGrant(event protoreflect.Message, criticalSectionID string) {
 	replaceEvent(event, "entityLockGranted", func(message protoreflect.Message) {
 		setString(message, "criticalSectionId", criticalSectionID)
 	})
-	return nil
 }
 
 func functionsEntityErrorMessage(result *string) string {

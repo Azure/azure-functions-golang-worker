@@ -184,6 +184,7 @@ func (d *Durable) Activity(name string, fn any) *Durable {
 // Panics if name is already registered, handler is nil, or registration has
 // been sealed by app.Use.
 func (d *Durable) Entity(name string, handler EntityOperationHandler) *Durable {
+	d.mustBeOpen("Entity", name)
 	if handler == nil {
 		panic(fmt.Sprintf("durabletask: entity %q handler must not be nil", name))
 	}
@@ -364,7 +365,7 @@ func (d *Durable) mustBeOpen(method, name string) {
 	if !d.closed {
 		return
 	}
-	panic(fmt.Sprintf("durabletask: %s(%q) was called after app.Use; register orchestrations "+
+	panic(fmt.Sprintf("durabletask: %s(%q) was called after app.Use; register orchestrations, "+
 		"activities, and entities before passing the middleware to app.Use, or supply them as options "+
 		"(durabletask.Middleware(durabletask.With%s(...)))", method, name, method))
 }

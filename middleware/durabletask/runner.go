@@ -54,7 +54,7 @@ func (r *orchestrationRunner) loadAndRun(ctx context.Context, encodedRequest str
 
 	logger := slog.New(&replayLogHandler{Handler: slog.Default().Handler(), invocation: ctx})
 	executor := task.NewTaskExecutor(r.registry, task.WithLogger(logger))
-	results, err := executeOrchestratorWithEntityParameters(
+	results, err := executeOrchestrator(
 		ctx,
 		executor.ExecuteOrchestrator,
 		instanceID,
@@ -266,21 +266,6 @@ func executeOrchestrator[E, EP, ES any, PE interface {
 	execute func(context.Context, api.InstanceID, []PE, []PE, *EP) (*task.ExecutionResults, error),
 	instanceID string,
 	pastEvents, newEvents [][]byte,
-) (*task.ExecutionResults, error) {
-	return executeOrchestratorWithEntityParameters(
-		ctx, execute, instanceID, pastEvents, newEvents, nil,
-	)
-}
-
-func executeOrchestratorWithEntityParameters[E, EP, ES any, PE interface {
-	*E
-	proto.Message
-	GetExecutionStarted() *ES
-}](
-	ctx context.Context,
-	execute func(context.Context, api.InstanceID, []PE, []PE, *EP) (*task.ExecutionResults, error),
-	instanceID string,
-	pastEvents, newEvents [][]byte,
 	entityParameters []byte,
 ) (*task.ExecutionResults, error) {
 	past, err := unmarshalEvents[E, PE](pastEvents)
@@ -319,7 +304,7 @@ func executeOrchestratorWithEntityParameters[E, EP, ES any, PE interface {
 		}
 	}
 	if nonzeroReorderWindow && legacyEntities {
-		return nil, fmt.Errorf("durabletask: Functions entity replay requires EntityMessageReorderWindow=0; the configured nonzero reorder window cannot be honored by durabletask-go")
+		return nil, errEntityReorderWindow
 	}
 
 	results, err := execute(ctx, api.InstanceID(instanceID), past, next, parameters)
@@ -327,7 +312,7 @@ func executeOrchestratorWithEntityParameters[E, EP, ES any, PE interface {
 		return nil, err
 	}
 	if nonzeroReorderWindow && orchestrationHasEntityActions(results) {
-		return nil, fmt.Errorf("durabletask: Functions entity operations require EntityMessageReorderWindow=0; the configured nonzero reorder window cannot be honored by durabletask-go")
+		return nil, errEntityReorderWindow
 	}
 	return results, nil
 }

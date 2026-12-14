@@ -1,6 +1,7 @@
 package durabletask
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/microsoft/durabletask-go/task"
@@ -9,6 +10,15 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
+var errEntityReorderWindow = errors.New(
+	"durabletask: Functions entities require EntityMessageReorderWindow=0; " +
+		"the configured nonzero reorder window cannot be honored by durabletask-go",
+)
+
+// normalizeEntityParameters clears a positive reorder window, which the
+// upstream executor cannot honor, and reports whether it did so. The caller
+// rejects the orchestration if it actually uses entities, so the setting is
+// never silently ignored.
 func normalizeEntityParameters(message proto.Message) (bool, error) {
 	parameters := message.ProtoReflect()
 	windowField := parameters.Descriptor().Fields().ByName("entityMessageReorderWindow")

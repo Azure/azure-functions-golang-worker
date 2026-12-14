@@ -2,7 +2,6 @@ package integration
 
 import (
 	"encoding/json"
-	"os"
 	"strings"
 	"testing"
 )
@@ -11,7 +10,7 @@ import (
 // Azurite containers. Entity executions cover host dispatch, state, signals,
 // calls, locks, timer replay, and operation failure propagation.
 func TestDurableEntities(t *testing.T) {
-	app := startDurableEntityApp(t)
+	app := startDurableApp(t)
 
 	t.Run("SignalsCallsAndLocks", func(t *testing.T) {
 		subApp := *app
@@ -59,14 +58,4 @@ func TestDurableEntities(t *testing.T) {
 			t.Fatalf("entity management state=%d queryState=%d, want both 7", result.State, result.QueryState)
 		}
 	})
-}
-
-func startDurableEntityApp(t *testing.T) *durableApp {
-	t.Helper()
-	if baseURL := os.Getenv(durableBaseURLEnv); baseURL != "" {
-		return &durableApp{t: t, baseURL: strings.TrimSuffix(baseURL, "/")}
-	}
-
-	host, _ := startDurableHost(t, nil)
-	return &durableApp{t: t, baseURL: host.URL()}
 }

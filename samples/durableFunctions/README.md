@@ -6,7 +6,8 @@ Demonstrates Durable Functions in the Go worker using the
 
 The app registers **two orchestrations** to show how multiple workflows live
 side by side in one app, plus the three ways orchestration endpoints are
-exposed (start, status/progress, and the human-in-the-loop response).
+exposed (start, status/progress, and the human-in-the-loop response). It also
+registers a `counter` **entity**, with two more orchestrations that use it.
 
 ## Functions
 
@@ -14,10 +15,15 @@ exposed (start, status/progress, and the human-in-the-loop response).
 |---|---|---|
 | `HelloCities` | `orchestrationTrigger` | Orchestrator: calls `SayHello` for each city in sequence |
 | `ProcessExpense` | `orchestrationTrigger` | Orchestrator: fan-out/fan-in validation + HITL approval with a durable timeout |
+| `EntitySignals` | `orchestrationTrigger` | Orchestrator: immediate and scheduled signals, a lock, then a call to `counter` |
+| `EntityFailure` | `orchestrationTrigger` | Orchestrator: calls an unknown `counter` operation and fails with its error |
+| `counter` | `entityTrigger` | Entity: integer state with `add` and `get` operations |
 | `SayHello` | `activityTrigger` | Activity for `HelloCities` |
 | `ValidateReceipt` / `CheckPolicy` / `CheckBudget` | `activityTrigger` | Parallel checks for `ProcessExpense` |
 | `RecordDecision` | `activityTrigger` | Records the final expense outcome |
 | `StartHelloCities` | `httpTrigger` POST `/api/hello` | Starts `HelloCities`, returns the instance ID |
+| `StartEntitySignals` | `httpTrigger` POST `/api/entities` | Starts `EntitySignals`, returns the instance ID |
+| `StartEntityFailure` | `httpTrigger` POST `/api/entity-failure` | Starts `EntityFailure`, returns the instance ID |
 | `SubmitExpense` | `httpTrigger` POST `/api/expenses` | Starts `ProcessExpense`, returns the check-status payload |
 | `GetExpenseStatus` | `httpTrigger` GET `/api/expenses/{id}` | Returns runtime + custom status (progress) |
 | `ApproveExpense` | `httpTrigger` POST `/api/expenses/{id}/approve` | HITL: raises the `ApprovalDecision` event |
@@ -32,6 +38,12 @@ exposed (start, status/progress, and the human-in-the-loop response).
   deterministic.
 - **Activities** are ordinary functions (input in, result out) and run
   through the normal worker pipeline, so non-deterministic code is fine.
+- **Entities** register with `durable.Entity(name, handler)`. The handler runs
+  once per operation in a batch and persists state with `SetState`. Orchestrators
+  use the upstream `SignalEntity`, `LockEntities`, and `CallEntity`. The host
+  must use `"entityMessageReorderWindowInMinutes": 0` (set in this sample's
+  `host.json`); see the [middleware README](../../middleware/durabletask/README.md#entities)
+  for the entity API and its limitations.
 - **Endpoints** are ordinary HTTP functions that reach the durable client via
   `durabletask.ClientFromContext(r.Context())`. Each starter adds
   `durabletask.ClientInput()` to its registration so the host delivers the
@@ -133,6 +145,19 @@ func start
 ```bash
 curl -X POST http://localhost:7071/api/hello
 # => { "id": "<instanceId>" }
+```
+
+### Entity orchestrations
+
+```bash
+# Signals the counter twice (one scheduled), locks it, then reads it. The
+# completed output is 5.
+curl -X POST http://localhost:7071/api/entities
+# => { "id": "<instanceId>" }
+curl http://localhost:7071/runtime/webhooks/durabletask/instances/<instanceId>
+
+# Calls an unknown operation; the orchestration fails with the entity's error.
+curl -X POST http://localhost:7071/api/entity-failure
 ```
 
 ### Expense workflow with human approval
