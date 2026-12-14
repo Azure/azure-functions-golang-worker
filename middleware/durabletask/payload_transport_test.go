@@ -234,6 +234,27 @@ func TestFunctionsPayloadConnectionPreservesRPCFailure(t *testing.T) {
 	}
 }
 
+func TestDisabledPayloadsKeepInlineObjectsWithReservedKey(t *testing.T) {
+	for _, value := range []string{
+		`{"$durabletaskPayload":"application object"}`,
+		`{"$durabletaskPayload":{"version":2,"reference":"blob:v2:value"}}`,
+		`{"$durabletaskPayload":{"version":1,"reference":"ordinary value"},"extra":true}`,
+	} {
+		got, err := transformPayload(t.Context(), nil, value, false)
+		if err != nil || got != value {
+			t.Fatalf("disabled inline %s = %q, %v", value, got, err)
+		}
+		if _, err := transformPayload(t.Context(), memoryPayloadOptions(t), value, false); !errors.Is(err, api.ErrLargePayloadReference) {
+			t.Fatalf("enabled malformed %s: %v", value, err)
+		}
+		reply := newProto(t, "CreateInstanceRequest")
+		setStringWrapper(reply.ProtoReflect(), "input", value)
+		if err := transformPayloadWireMessage(reply.ProtoReflect(), false, nil, false); err != nil {
+			t.Fatalf("disabled wire %s: %v", value, err)
+		}
+	}
+}
+
 func TestFunctionsPayloadRawManagementCollision(t *testing.T) {
 	for _, threshold := range []int{8, 1024} {
 		options := memoryPayloadOptions(t)
