@@ -16,7 +16,11 @@ import (
 	"github.com/microsoft/durabletask-go/task"
 )
 
-const blobPayloadConnectionStringEnv = "DURABLE_TEST_BLOB_CONNECTION_STRING"
+const (
+	blobPayloadConnectionStringEnv = "DURABLE_TEST_BLOB_CONNECTION_STRING"
+	// blobPayloadControlEnv registers the same functions with offloading disabled.
+	blobPayloadControlEnv = "DURABLE_TEST_BLOB_CONTROL"
+)
 
 type blobPayloadStore struct {
 	*payload.AzureBlobStore
@@ -97,6 +101,7 @@ func registerBlobOffloading(app *sdk.App, durable *durabletask.Durable, store *b
 	durable.Activity("BlobInlineStringEcho", BlobInlineStringEcho)
 	durable.Activity("BlobInlineObjectEcho", BlobInlineObjectEcho)
 	durable.Entity("payload", BlobPayloadEntity)
+	registerBlobScenarios(app, durable)
 
 	app.HTTP("StartBlobPayloadRoundTrip", func(w http.ResponseWriter, r *http.Request) {
 		client, ok := durabletask.ClientFromContext(r.Context())
@@ -139,7 +144,10 @@ func registerBlobOffloading(app *sdk.App, durable *durabletask.Durable, store *b
 	}, sdk.WithMethods("post"), sdk.WithRoute("blob-offloading/{id}/event"), sdk.WithAuth("anonymous"), durabletask.ClientInput())
 
 	app.HTTP("BlobPayloadTokenStats", func(w http.ResponseWriter, _ *http.Request) {
-		count, nativeCount := store.stats()
+		var count, nativeCount int
+		if store != nil {
+			count, nativeCount = store.stats()
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(struct {
 			TokenCount       int `json:"tokenCount"`
