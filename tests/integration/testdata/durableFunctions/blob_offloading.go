@@ -8,7 +8,10 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/azure/azure-functions-golang-worker/middleware/durabletask"
 	"github.com/azure/azure-functions-golang-worker/sdk"
 	"github.com/microsoft/durabletask-go/api"
@@ -18,6 +21,8 @@ import (
 
 const (
 	blobPayloadConnectionStringEnv = "DURABLE_TEST_BLOB_CONNECTION_STRING"
+	blobPayloadAccountURLEnv       = "DURABLE_TEST_BLOB_ACCOUNT_URL"
+	blobPayloadAccessTokenEnv      = "DURABLE_TEST_BLOB_ACCESS_TOKEN"
 	// blobPayloadControlEnv registers the same functions with offloading disabled.
 	blobPayloadControlEnv = "DURABLE_TEST_BLOB_CONTROL"
 )
@@ -51,17 +56,39 @@ type largePayloadRoundTrip struct {
 	Continued        bool          `json:"continued"`
 }
 
+// blobPayloadStoreOptions selects a real Azure Blob account by AccountURL and a
+// bearer token when both are set, otherwise a connection string for Azurite.
+func blobPayloadStoreOptions() (payload.AzureBlobStoreOptions, bool) {
+	options := payload.AzureBlobStoreOptions{Container: "durable-test-payloads"}
+	if accountURL := os.Getenv(blobPayloadAccountURLEnv); accountURL != "" {
+		options.AccountURL = accountURL
+		options.Credential = bearerTokenCredential(os.Getenv(blobPayloadAccessTokenEnv))
+		return options, true
+	}
+	if connectionString := os.Getenv(blobPayloadConnectionStringEnv); connectionString != "" {
+		options.ConnectionString = connectionString
+		options.AllowInsecureHTTP = true
+		return options, true
+	}
+	return options, false
+}
+
+type bearerTokenCredential string
+
+func (c bearerTokenCredential) GetToken(context.Context, policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	if c == "" {
+		return azcore.AccessToken{}, fmt.Errorf("%s is not set", blobPayloadAccessTokenEnv)
+	}
+	return azcore.AccessToken{Token: string(c), ExpiresOn: time.Now().Add(30 * time.Minute)}, nil
+}
+
 func newBlobPayloadStore() (*blobPayloadStore, error) {
-	connectionString := os.Getenv(blobPayloadConnectionStringEnv)
-	if connectionString == "" {
+	options, ok := blobPayloadStoreOptions()
+	if !ok {
 		return nil, nil
 	}
 
-	store, err := payload.NewAzureBlobStore(payload.AzureBlobStoreOptions{
-		ConnectionString:  connectionString,
-		Container:         "durable-test-payloads",
-		AllowInsecureHTTP: true,
-	})
+	store, err := payload.NewAzureBlobStore(options)
 	if err != nil {
 		return nil, fmt.Errorf("configure durable test blob payload store: %w", err)
 	}

@@ -103,13 +103,13 @@ func jsonStringOfSize(t *testing.T, size int, multibyte bool) ([]byte, string) {
 	return encoded, value
 }
 
-func skipWithoutBlobStorage(t *testing.T) string {
+func skipWithoutBlobStorage(t *testing.T) (storage, payloadSetting string) {
 	t.Helper()
-	connectionString := os.Getenv(durableBlobConnectionStringEnv)
-	if connectionString == "" {
-		t.Skipf("set %s to opt in to Azure Blob payload offloading", durableBlobConnectionStringEnv)
+	if os.Getenv(durableBlobConnectionStringEnv) == "" && os.Getenv(durableBlobAccountURLEnv) == "" {
+		t.Skipf("set %s or %s to opt in to Azure Blob payload offloading", durableBlobConnectionStringEnv, durableBlobAccountURLEnv)
 	}
-	return connectionString
+	storage, payloadSetting, _ = blobPayloadTarget()
+	return storage, payloadSetting
 }
 
 // TestDurableBlobOffloadingBoundaries drives the size boundaries, caps,
@@ -263,8 +263,8 @@ func TestDurableBlobOffloadingBoundaries(t *testing.T) {
 // TestDurableBlobOffloadingDisabledControl runs the same functions without
 // offloading, so behavior without the opt-in is compared on a real host.
 func TestDurableBlobOffloadingDisabledControl(t *testing.T) {
-	connectionString := skipWithoutBlobStorage(t)
-	env := blobHostEnvironment(connectionString, durableBlobConnectionStringEnv, "")
+	storage, payloadSetting := skipWithoutBlobStorage(t)
+	env := blobHostEnvironment(storage, payloadSetting, "")
 	env["DURABLE_TEST_BLOB_CONTROL"] = "1"
 	host, _ := startDurableHost(t, env)
 	app := &durableApp{t: t, baseURL: host.URL()}

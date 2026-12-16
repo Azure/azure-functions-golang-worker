@@ -10,6 +10,7 @@ import (
 
 const (
 	durableBlobConnectionStringEnv = "DURABLE_TEST_BLOB_CONNECTION_STRING"
+	durableBlobAccountURLEnv       = "DURABLE_TEST_BLOB_ACCOUNT_URL"
 	durableDTSConnectionStringEnv  = "DURABLE_TEST_DTS_CONNECTION_STRING"
 	durableDTSTaskHubEnv           = "DURABLE_TEST_DTS_TASK_HUB"
 )
@@ -36,8 +37,8 @@ type blobPayloadRoundTrip struct {
 // Functions host and checks application values after each durable transport
 // boundary has persisted and replayed them.
 func TestDurableBlobOffloadingRoundTrip(t *testing.T) {
-	if os.Getenv(durableBlobConnectionStringEnv) == "" {
-		t.Skipf("set %s to opt in to Azure Blob payload offloading", durableBlobConnectionStringEnv)
+	if os.Getenv(durableBlobConnectionStringEnv) == "" && os.Getenv(durableBlobAccountURLEnv) == "" {
+		t.Skipf("set %s or %s to opt in to Azure Blob payload offloading", durableBlobConnectionStringEnv, durableBlobAccountURLEnv)
 	}
 	app := startDurableBlobApp(t)
 	expectedInput := blobPayloadValue{Value: strings.Repeat("orchestration-input-", 17000)}
@@ -129,9 +130,25 @@ func startDurableBlobApp(t *testing.T) *durableApp {
 		return &durableApp{t: t, baseURL: strings.TrimSuffix(baseURL, "/")}
 	}
 
-	connectionString := os.Getenv(durableBlobConnectionStringEnv)
-	host, _ := startDurableHost(t, blobHostEnvironment(connectionString, durableBlobConnectionStringEnv, connectionString))
+	host, _ := startDurableHost(t, blobHostEnvironment(blobPayloadTarget()))
 	return &durableApp{t: t, baseURL: host.URL(), hostLog: host.LogPath()}
+}
+
+// blobPayloadTarget returns the host storage, payload setting and value. A real
+// Azure Blob account is selected by DURABLE_TEST_BLOB_ACCOUNT_URL, with the
+// token in DURABLE_TEST_BLOB_ACCESS_TOKEN inherited by the worker, and the host
+// keeps its own isolated storage. Otherwise the Azurite connection string is
+// both host storage and the payload store.
+func blobPayloadTarget() (storage, payloadSetting, payloadValue string) {
+	if accountURL := os.Getenv(durableBlobAccountURLEnv); accountURL != "" {
+		storage = os.Getenv(durableStorageEnv)
+		if storage == "" {
+			storage = durableStorage
+		}
+		return storage, durableBlobAccountURLEnv, accountURL
+	}
+	connectionString := os.Getenv(durableBlobConnectionStringEnv)
+	return connectionString, durableBlobConnectionStringEnv, connectionString
 }
 
 // blobHostEnvironment explicitly opts the local host into the supplied Azurite
