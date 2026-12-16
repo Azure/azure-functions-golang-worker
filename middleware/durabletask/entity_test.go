@@ -186,7 +186,7 @@ func TestRunEntityBatch_RejectsMalformedAndUnsupportedRequests(t *testing.T) {
 		{name: "invalid protobuf", encoded: base64.StdEncoding.EncodeToString([]byte{0xff}), want: "parse Functions entity batch request"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := runEntityBatch(context.Background(), d.registry, test.encoded); err == nil || !contains(err.Error(), test.want) {
+			if _, err := runEntityBatch(context.Background(), d.registry, test.encoded, nil); err == nil || !contains(err.Error(), test.want) {
 				t.Fatalf("error = %v, want containing %q", err, test.want)
 			}
 		})
@@ -196,7 +196,7 @@ func TestRunEntityBatch_RejectsMalformedAndUnsupportedRequests(t *testing.T) {
 		"instanceId": "@counter@key",
 		"properties": map[string]any{"RollbackEntityOperationsOnExceptions": false},
 	}
-	if _, err := runEntityBatch(context.Background(), d.registry, marshalEntityBatch(t, request)); err == nil || !contains(err.Error(), "does not support") {
+	if _, err := runEntityBatch(context.Background(), d.registry, marshalEntityBatch(t, request), nil); err == nil || !contains(err.Error(), "does not support") {
 		t.Fatalf("rollback=false error = %v, want explicit unsupported error", err)
 	}
 
@@ -327,7 +327,7 @@ func marshalEntityBatch(t *testing.T, request map[string]any) string {
 
 func runAndDecodeEntityBatch(t *testing.T, registry *task.TaskRegistry, encoded string) protoreflect.Message {
 	t.Helper()
-	result, err := runEntityBatch(context.Background(), registry, encoded)
+	result, err := runEntityBatch(context.Background(), registry, encoded, nil)
 	if err != nil {
 		t.Fatalf("run entity batch: %v", err)
 	}

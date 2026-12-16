@@ -11,6 +11,8 @@ replace github.com/azure/azure-functions-golang-worker/middleware/otelfunc => ..
 replace google.golang.org/genproto => google.golang.org/genproto v0.0.0-20250528174236-200df99c418a
 
 require (
+	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.23.1
+	github.com/Azure/azure-sdk-for-go/sdk/storage/azblob v1.8.0
 	github.com/azure/azure-functions-golang-worker v1.0.3
 	github.com/azure/azure-functions-golang-worker/middleware/durabletask v1.0.3
 	github.com/azure/azure-functions-golang-worker/middleware/otelfunc v1.0.3
@@ -23,6 +25,7 @@ require (
 )
 
 require (
+	github.com/Azure/azure-sdk-for-go/sdk/internal v1.12.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
