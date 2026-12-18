@@ -1,5 +1,8 @@
 # `otelcollector` — Embedded OpenTelemetry Collector for the Azure Functions Go worker
 
+> [!WARNING]
+> This module is deprecated and will be removed in a future release. Its main use was sending telemetry to Azure Monitor with managed identity, which the Functions host's OTLP exporter doesn't support either. Export worker telemetry with [`middleware/otelfunc`](../middleware/otelfunc/README.md) instead. See [Azure Monitor and Application Insights](../middleware/otelfunc/README.md#azure-monitor-and-application-insights) for the supported options.
+
 A top-level package that runs an [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/) **inside the worker process** and manages its lifecycle for you. It pairs with [`middleware/otelfunc`](../middleware/otelfunc/README.md): `otelfunc` produces OTLP telemetry from the worker, and `otelcollector` receives it on `localhost` and forwards it to your backend (Azure Monitor by default).
 
 Like `otelfunc`, this package is **opt-in**: apps that never import it compile no collector code into their binary.
@@ -118,5 +121,3 @@ if err != nil { /* ... */ }
 defer col.Shutdown(context.Background())
 raw := col.Unwrap() // *otelcol.Collector
 ```
-
-See [`samples/collectorToAzureMonitor`](../samples/collectorToAzureMonitor) for a complete, deployable example.

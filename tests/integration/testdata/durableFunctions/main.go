@@ -1,6 +1,6 @@
 // Command durableFunctions is the integration fixture for Durable Functions.
 //
-// It mirrors samples/durableFunctions without an embedded collector. The
+// It mirrors samples/durableFunctions without its OTLP export setup. The
 // opt-in ordering probe uses an in-memory OpenTelemetry exporter.
 package main
 

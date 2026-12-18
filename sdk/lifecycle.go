@@ -17,8 +17,8 @@ import "context"
 // bounded timeout.
 //
 // The interface is intentionally decoupled from any concrete implementation so
-// the worker package never imports heavyweight dependencies (for example, an
-// embedded OpenTelemetry Collector). Producers wrap a hook as a [StartOption]
+// the worker package never imports heavyweight dependencies. Producers wrap a
+// hook as a [StartOption]
 // via [WithLifecycleHook].
 type LifecycleHook interface {
 	Start(ctx context.Context) error
@@ -41,9 +41,8 @@ type StartOption func(*StartConfig)
 // worker serves and shut down during teardown. A nil hook is silently ignored
 // so callers can register conditional hooks without an explicit guard.
 //
-// This is the sanctioned bridge for packages outside sdk (for example,
-// otelcollector) to participate in the worker lifecycle without the worker
-// importing them.
+// This is the sanctioned bridge for packages outside sdk to participate in the
+// worker lifecycle without the worker importing them.
 func WithLifecycleHook(h LifecycleHook) StartOption {
 	return func(c *StartConfig) {
 		if h != nil {

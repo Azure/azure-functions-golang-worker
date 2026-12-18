@@ -1,3 +1,4 @@
+// Deprecated: The embedded collector is no longer supported and will be removed. Export worker telemetry with middleware/otelfunc. See the otelfunc README for Azure Monitor options.
 module github.com/azure/azure-functions-golang-worker/otelcollector
 
 go 1.25.0

@@ -34,6 +34,10 @@
 // with [DefaultFactories] and pass the augmented set via [WithFactories], or
 // drive the collector directly with [Start] and operate on the underlying
 // *otelcol.Collector via [Collector.Unwrap].
+//
+// Deprecated: The embedded collector is no longer supported and will be
+// removed in a future release. Export worker telemetry with
+// middleware/otelfunc. See the otelfunc README for Azure Monitor options.
 package otelcollector
 
 import (
@@ -405,6 +409,10 @@ func resolveConfig(cfg config) (uris []string, providers []confmap.ProviderFacto
 // By default a startup failure degrades gracefully — the worker logs a warning
 // and continues without the collector. Pass [FailFast] to make startup failure
 // terminate the worker instead.
+//
+// Deprecated: The embedded collector is no longer supported and will be
+// removed in a future release. Export worker telemetry with
+// middleware/otelfunc instead.
 func WithCollector(opts ...Option) sdk.StartOption {
 	return sdk.WithLifecycleHook(&hook{opts: opts})
 }

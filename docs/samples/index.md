@@ -6,7 +6,6 @@ page to find the sample that matches your scenario.
 | Scenario | Sample |
 | --- | --- |
 | Process blobs using an authenticated Azure Storage client | [Blob trigger](https://github.com/Azure/azure-functions-golang-worker/tree/main/samples/blobTrigger) |
-| Export telemetry to Azure Monitor through the embedded collector | [Collector to Azure Monitor](https://github.com/Azure/azure-functions-golang-worker/tree/main/samples/collectorToAzureMonitor) |
 | Process changes from an Azure Cosmos DB container | [Cosmos DB trigger](https://github.com/Azure/azure-functions-golang-worker/tree/main/samples/cosmosDBTrigger) |
 | Respond to events delivered through Azure Event Grid | [Event Grid trigger](https://github.com/Azure/azure-functions-golang-worker/tree/main/samples/eventGridTrigger) |
 | Process batches of events from Azure Event Hubs | [Event Hubs trigger](https://github.com/Azure/azure-functions-golang-worker/tree/main/samples/eventHubTrigger) |

@@ -105,7 +105,6 @@ the suite.
 | `httpStreaming` | Not covered | Requires a streaming-specific integration scenario. |
 | `middleware` | Not covered | Requires an end-to-end middleware scenario. |
 | `otelTracing` | Not covered | Requires telemetry capture and assertion infrastructure. |
-| `collectorToAzureMonitor` | Not covered | Requires Azure Monitor or a test telemetry destination. |
 
 The batch tests verify payload and per-message metadata alignment.
 

@@ -134,9 +134,14 @@ func helloHandler(w http.ResponseWriter, r *http.Request) {
 
 ## Configuration for common backends
 
-### Application Insights via an OpenTelemetry Collector sidecar
+### Azure Monitor and Application Insights
 
-There's no first-party Go exporter for Azure Monitor / Application Insights. The recommended path is to send OTLP to a [Collector](https://opentelemetry.io/docs/collector/) that fans out to the `azuremonitor` exporter.
+There's no first-party Go exporter for Azure Monitor, so the worker supports the same options as the Functions host.
+
+- **Host telemetry and worker logs.** Set `APPLICATIONINSIGHTS_CONNECTION_STRING` on the Function App. The host sends its own telemetry to Application Insights. Without `otelfunc`, or with the kill switch set, the host also forwards worker logs.
+- **Worker traces and logs from `otelfunc`.** Send OTLP to an [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/) that you run, and use its `azuremonitor` exporter with the connection string.
+
+Managed identity isn't supported for OTLP export to Azure Monitor. Azure Monitor's OTLP ingestion endpoint needs a Microsoft Entra token, and neither the host's OTLP exporter nor the worker can attach one. The embedded [`otelcollector`](../../otelcollector/README.md) module covered that case, but it's deprecated. A longer term option is being discussed with the Functions host and Azure Monitor teams.
 
 Worker side:
 
