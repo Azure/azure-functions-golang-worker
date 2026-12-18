@@ -38,9 +38,8 @@ import (
 //
 // Lifecycle hooks (see [sdk.StartOption] / [sdk.WithLifecycleHook]) supplied
 // via opts are started before the worker serves and shut down during
-// teardown. This is how an embedded OpenTelemetry Collector
-// (otelcollector.WithCollector) plugs into the worker without the worker
-// package importing it.
+// teardown. This lets packages that own long-lived resources plug into the
+// worker without the worker package importing them.
 //
 // Start blocks until the gRPC bidi stream closes or returns an error.
 func Start(app *sdk.App, opts ...sdk.StartOption) {
@@ -129,7 +128,7 @@ func Start(app *sdk.App, opts ...sdk.StartOption) {
 	//      "Worker" category, both of which the host enables at
 	//      Information by default. Same customer query (`message
 	//      startswith "Go worker started"`) finds it in both modes.
-	// Start lifecycle hooks (e.g. the embedded OTel Collector) before the
+	// Start lifecycle hooks before the
 	// worker begins serving so they are ready to receive telemetry. Each
 	// hook owns its own readiness gating; a non-nil error is fatal (the
 	// hook itself decides whether to fail fast or degrade and return nil).

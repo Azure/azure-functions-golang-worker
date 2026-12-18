@@ -38,7 +38,7 @@ Backend-specific examples:
 
 - **New Relic**: `OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp.nr-data.net`, `OTEL_EXPORTER_OTLP_HEADERS=api-key=<your_nr_license_key>`
 - **Datadog**: point at your Datadog agent's OTLP endpoint, e.g. `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`
-- **Azure Monitor**: requires the Azure Monitor exporter, not OTLP. See [`middleware/otelfunc`](../../middleware/otelfunc/README.md) for the `WithExporter` pattern.
+- **Azure Monitor**: see [Azure Monitor and Application Insights](../../middleware/otelfunc/README.md#azure-monitor-and-application-insights) in the `otelfunc` README.
 
 ## Prerequisites
 

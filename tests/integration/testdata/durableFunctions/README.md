@@ -7,7 +7,7 @@ activity dispatch and input decoding, custom status, and external events.
 schedule, fetch, raise, and blocking wait methods. Its bounded event waits
 exercise real event buffering and timer expiration. It contains no scheduler.
 
-It mirrors `samples/durableFunctions` without an embedded collector.
+It mirrors `samples/durableFunctions` without its OTLP export setup.
 `DURABLE_TEST_MIDDLEWARE_ORDER=before` or `after` enables the ordering probe with
 real `otelfunc` middleware and an in-memory exporter. The probe covers replay,
 ContinueAsNew, timers, sub-orchestrations, failure, panic recovery, deliberate

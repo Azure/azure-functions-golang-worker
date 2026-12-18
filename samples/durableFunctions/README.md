@@ -104,10 +104,14 @@ go mod init durable-functions-sample
 go mod edit \
   -replace github.com/azure/azure-functions-golang-worker=../.. \
   -replace github.com/azure/azure-functions-golang-worker/middleware/durabletask=../../middleware/durabletask \
-  -replace github.com/azure/azure-functions-golang-worker/middleware/otelfunc=../../middleware/otelfunc \
-  -replace github.com/azure/azure-functions-golang-worker/otelcollector=../../otelcollector
+  -replace github.com/azure/azure-functions-golang-worker/middleware/otelfunc=../../middleware/otelfunc
 go mod tidy
 ```
+
+The sample exports traces and logs with `otelfunc` to the OTLP endpoint in
+`OTEL_EXPORTER_OTLP_ENDPOINT` (`http://localhost:4318` in
+`local.settings.json`). Point it at any OTLP backend, such as a local
+OpenTelemetry Collector.
 
 > If you keep a `go.work` file at the repository root, either add this sample to
 > it or run Core Tools with `GOWORK=off`. A workspace that does not list the
