@@ -357,9 +357,12 @@ func TestLargePayloadActivityRejectsInvalidUTF8Output(t *testing.T) {
 	options.ThresholdBytes = 128
 	d := Middleware(WithLargePayloads(options))
 	invalid := json.RawMessage("\"" + strings.Repeat("a", 256) + "\xff\"")
-	adapter := d.activityInputDecoder(func(context.Context) (any, error) { return invalid, nil })
-	if _, err := adapter(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "not valid UTF-8") {
-		t.Fatalf("above threshold invalid UTF-8 result error = %v", err)
+	invalidText := strings.Repeat("a", 256) + "\xff"
+	for name, value := range map[string]any{"raw JSON": invalid, "string": invalidText} {
+		adapter := d.activityInputDecoder(func(context.Context) (any, error) { return value, nil })
+		if _, err := adapter(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "not valid UTF-8") {
+			t.Fatalf("above threshold invalid UTF-8 %s result error = %v", name, err)
+		}
 	}
 }
 
