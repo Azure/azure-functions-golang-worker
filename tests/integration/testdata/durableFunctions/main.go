@@ -280,7 +280,9 @@ func StartReflectedEntity(w http.ResponseWriter, r *http.Request) {
 }
 
 // EntityCleanup empties an entity, then verifies CleanEntityStorage removes it.
-// Cleanup is hub-wide, so success is judged by this entity, not a global count.
+// GetEntity hides stateless records, so existence is checked with QueryEntities
+// including transient entities. Cleanup is hub-wide, so success is judged by
+// this entity, not a global count.
 func EntityCleanup(w http.ResponseWriter, r *http.Request) {
 	client, ok := durabletask.ClientFromContext(r.Context())
 	if !ok {
@@ -294,7 +296,27 @@ func EntityCleanup(w http.ResponseWriter, r *http.Request) {
 	fail := func(status int, step string, err error) {
 		http.Error(w, step+": "+err.Error(), status)
 	}
-	// waitFor polls the entity until done reports true.
+	// record returns the entity's record, empty or not, or nil when it is gone.
+	record := func() (*api.EntityMetadata, error) {
+		query := api.EntityQuery{InstanceIDStartsWith: id.String(), IncludeTransient: true}
+		for {
+			results, err := client.QueryEntities(ctx, query)
+			if err != nil {
+				return nil, err
+			}
+			for _, entity := range results.Entities {
+				if entity.InstanceID == id {
+					return entity, nil
+				}
+			}
+			if results.ContinuationToken == "" {
+				return nil, nil
+			}
+			query.ContinuationToken = results.ContinuationToken
+		}
+	}
+	// waitFor polls the record until done reports true, optionally cleaning
+	// storage on each attempt.
 	waitFor := func(step string, done func(*api.EntityMetadata) bool, clean bool) bool {
 		for {
 			if clean {
@@ -303,9 +325,9 @@ func EntityCleanup(w http.ResponseWriter, r *http.Request) {
 					return false
 				}
 			}
-			metadata, err := client.GetEntity(ctx, id)
+			metadata, err := record()
 			if err != nil {
-				fail(http.StatusInternalServerError, "get entity", err)
+				fail(http.StatusInternalServerError, "query entities", err)
 				return false
 			}
 			if done(metadata) {
@@ -331,7 +353,11 @@ func EntityCleanup(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "signal reset", err)
 		return
 	}
-	// The reset leaves an empty entity, which cleanup must remove.
+	// The reset leaves an empty record behind. It must exist before cleanup,
+	// otherwise a no-op cleanup would look like success.
+	if !waitFor("waiting for empty entity record", func(m *api.EntityMetadata) bool { return m != nil && !m.HasState }, false) {
+		return
+	}
 	if !waitFor("waiting for entity cleanup", func(m *api.EntityMetadata) bool { return m == nil }, true) {
 		return
 	}
