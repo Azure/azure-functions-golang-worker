@@ -332,5 +332,20 @@ func TestFunctionsPayloadRawManagementCollision(t *testing.T) {
 			api.WithRawInput(`"`+strings.Repeat("x", 100)+`"`)); err == nil || !strings.Contains(err.Error(), "context canceled") {
 			t.Fatalf("final raw input override: %v", err)
 		}
+		if _, err := client.ScheduleNewOrchestration(t.Context(), "echo",
+			api.WithInput(map[string]any{"$durabletaskPayload": "intermediate"}),
+			api.WithInput("safe")); err == nil || !strings.Contains(err.Error(), "context canceled") {
+			t.Fatalf("final typed input override: %v", err)
+		}
+		if err := client.RaiseEvent(t.Context(), "id", "event",
+			api.WithEventPayload(map[string]any{"$durabletaskPayload": "intermediate"}),
+			api.WithEventPayload("safe")); err == nil || !strings.Contains(err.Error(), "context canceled") {
+			t.Fatalf("final typed event override: %v", err)
+		}
+		if _, err := client.ScheduleNewOrchestration(t.Context(), "echo",
+			api.WithInput("safe"),
+			api.WithInput(map[string]any{"$durabletaskPayload": "final"})); !errors.Is(err, api.ErrLargePayloadReference) {
+			t.Fatalf("final typed collision: %v", err)
+		}
 	}
 }

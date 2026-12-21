@@ -87,19 +87,17 @@ func WithClientLargePayloads(options *api.LargePayloadOptions) ClientOption {
 
 func (c *Client) configurePayloads(options *api.LargePayloadOptions) {
 	c.largePayloads = options
-	converter := api.DefaultDataConverter()
 	var store api.LargePayloadTokenStore
 	if options != nil {
-		converter = functionsPayloadConverter{converter}
 		store = options.TokenStore
 	}
 	c.TaskHubGrpcClient = dtclient.NewTaskHubGrpcClient(functionsPayloadConnection{ClientConnInterface: c.connection, tokenStore: store, strict: options != nil}, api.NewSlogLogger(slog.Default()),
-		dtclient.WithLargePayloads(options),
-		dtclient.WithDataConverter(converter))
+		dtclient.WithLargePayloads(options))
 }
 
-// The final option validates the configured request before upstream offloading,
-// including raw options which intentionally bypass the data converter.
+// The final option validates the configured request once, after every caller
+// option has been applied and before upstream offloading, so typed and raw
+// options share the same override semantics.
 func payloadValidationOption[Request proto.Message, Option ~func(Request, api.DataConverter) error](_ Option) Option {
 	return func(request Request, _ api.DataConverter) error {
 		return rewritePayloadFields(request.ProtoReflect(), func(value string) (string, error) {

@@ -109,19 +109,6 @@ func unwrapPayloadReference(value string, store api.LargePayloadTokenStore, stri
 	return reference.Reference, nil
 }
 
-type functionsPayloadConverter struct{ api.DataConverter }
-
-func (c functionsPayloadConverter) Serialize(value any) (string, error) {
-	raw, err := c.DataConverter.Serialize(value)
-	if err != nil {
-		return "", err
-	}
-	if err := rejectPayloadEnvelope(raw); err != nil {
-		return "", err
-	}
-	return raw, nil
-}
-
 // payloadConnection adapts only protobuf application-payload fields. Upstream
 // management methods retain ownership of serialization, offloading, hydration
 // and their errors. The borrowed underlying connection is never closed here.
