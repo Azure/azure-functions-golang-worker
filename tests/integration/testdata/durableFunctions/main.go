@@ -159,6 +159,107 @@ func EntityFailure(ctx *task.OrchestrationContext) (any, error) {
 	return err.Error(), nil
 }
 
+// LockInput selects the counter entity and how LockHolder gives up its lock.
+type LockInput struct {
+	Key  string `json:"key"`
+	Mode string `json:"mode"`
+}
+
+// LockHolder takes a critical section on a counter, uses it, then fails
+// without releasing it, either by returning an error or by panicking.
+func LockHolder(ctx *task.OrchestrationContext) (any, error) {
+	var in LockInput
+	if err := ctx.GetInput(&in); err != nil {
+		return nil, err
+	}
+	id := api.NewEntityID("counter", in.Key)
+	if _, err := ctx.LockEntities(id); err != nil {
+		return nil, err
+	}
+	if err := ctx.CallEntity(id, "add", task.WithEntityInput(1)).Await(nil); err != nil {
+		return nil, err
+	}
+	if in.Mode == "panic" {
+		panic("abandoning the entity lock")
+	}
+	return nil, errors.New("abandoning the entity lock")
+}
+
+// LockReader locks a counter and reads it. It can only finish once any
+// earlier holder of the lock has released it.
+func LockReader(ctx *task.OrchestrationContext) (any, error) {
+	var in LockInput
+	if err := ctx.GetInput(&in); err != nil {
+		return nil, err
+	}
+	id := api.NewEntityID("counter", in.Key)
+	release, err := ctx.LockEntities(id)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	var count int
+	if err := ctx.CallEntity(id, "get").Await(&count); err != nil {
+		return nil, err
+	}
+	return count, nil
+}
+
+// MultiLockResult reports counter values read inside the two-entity critical
+// section and again after locking each entity on its own.
+type MultiLockResult struct {
+	A      int `json:"a"`
+	B      int `json:"b"`
+	AfterA int `json:"afterA"`
+	AfterB int `json:"afterB"`
+}
+
+// MultiEntityLock locks two counters in one call, with the entities given out
+// of order, updates both inside the critical section, then proves each can be
+// locked again on its own.
+func MultiEntityLock(ctx *task.OrchestrationContext) (any, error) {
+	a := api.NewEntityID("counter", string(ctx.ID)+"-a")
+	b := api.NewEntityID("counter", string(ctx.ID)+"-b")
+	var result MultiLockResult
+
+	release, err := ctx.LockEntities(b, a)
+	if err != nil {
+		return nil, err
+	}
+	steps := []struct {
+		call func() task.Task
+		out  any
+	}{
+		{func() task.Task { return ctx.CallEntity(a, "add", task.WithEntityInput(2)) }, nil},
+		{func() task.Task { return ctx.CallEntity(b, "add", task.WithEntityInput(3)) }, nil},
+		{func() task.Task { return ctx.CallEntity(a, "get") }, &result.A},
+		{func() task.Task { return ctx.CallEntity(b, "get") }, &result.B},
+	}
+	for _, step := range steps {
+		if err := step.call().Await(step.out); err != nil {
+			release()
+			return nil, err
+		}
+	}
+	release()
+
+	for _, locked := range []struct {
+		id  api.EntityID
+		out *int
+	}{{a, &result.AfterA}, {b, &result.AfterB}} {
+		releaseOne, err := ctx.LockEntities(locked.id)
+		if err != nil {
+			return nil, err
+		}
+		err = ctx.CallEntity(locked.id, "get").Await(locked.out)
+		releaseOne()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
 // Expense is the ProcessExpense input.
 type Expense struct {
 	ID         string  `json:"id"`
@@ -277,6 +378,41 @@ func StartEntityFailure(w http.ResponseWriter, r *http.Request) {
 
 func StartReflectedEntity(w http.ResponseWriter, r *http.Request) {
 	startOrchestration(w, r, "ReflectedEntity")
+}
+
+func StartMultiEntityLock(w http.ResponseWriter, r *http.Request) {
+	startOrchestration(w, r, "MultiEntityLock")
+}
+
+func StartLockHolder(w http.ResponseWriter, r *http.Request) {
+	startLockOrchestration(w, r, "LockHolder")
+}
+
+func StartLockReader(w http.ResponseWriter, r *http.Request) {
+	startLockOrchestration(w, r, "LockReader")
+}
+
+// startLockOrchestration starts a lock orchestration for the counter named in
+// the request body, so separate instances can contend for the same entity.
+func startLockOrchestration(w http.ResponseWriter, r *http.Request, name string) {
+	client, ok := durabletask.ClientFromContext(r.Context())
+	if !ok {
+		http.Error(w, "durable client unavailable", http.StatusInternalServerError)
+		return
+	}
+	var in LockInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Key == "" {
+		http.Error(w, "a JSON body with a counter key is required", http.StatusBadRequest)
+		return
+	}
+	id, err := client.ScheduleNewOrchestration(r.Context(), name, api.WithInput(in))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(map[string]string{"id": string(id)})
 }
 
 // EntityCleanup empties an entity, then verifies CleanEntityStorage removes it.
@@ -528,7 +664,9 @@ func main() {
 	durable.Orchestrator("EntitySignals", EntitySignals)
 	durable.Orchestrator("EntityFailure", EntityFailure)
 	durable.Orchestrator("ReflectedEntity", ReflectedEntity)
-
+	durable.Orchestrator("LockHolder", LockHolder)
+	durable.Orchestrator("LockReader", LockReader)
+	durable.Orchestrator("MultiEntityLock", MultiEntityLock)
 	durable.Activity("SayHello", SayHello)
 	durable.Activity("ValidateReceipt", ValidateReceipt)
 	durable.Activity("CheckPolicy", CheckPolicy)
@@ -554,6 +692,15 @@ func main() {
 		durabletask.ClientInput())
 	app.HTTP("StartReflectedEntity", StartReflectedEntity,
 		sdk.WithMethods("post"), sdk.WithRoute("reflected-entity"), sdk.WithAuth("anonymous"),
+		durabletask.ClientInput())
+	app.HTTP("StartMultiEntityLock", StartMultiEntityLock,
+		sdk.WithMethods("post"), sdk.WithRoute("entity-multi-lock"), sdk.WithAuth("anonymous"),
+		durabletask.ClientInput())
+	app.HTTP("StartLockHolder", StartLockHolder,
+		sdk.WithMethods("post"), sdk.WithRoute("entity-lock-holder"), sdk.WithAuth("anonymous"),
+		durabletask.ClientInput())
+	app.HTTP("StartLockReader", StartLockReader,
+		sdk.WithMethods("post"), sdk.WithRoute("entity-lock-reader"), sdk.WithAuth("anonymous"),
 		durabletask.ClientInput())
 	app.HTTP("EntityCleanup", EntityCleanup,
 		sdk.WithMethods("post"), sdk.WithRoute("entity-cleanup"), sdk.WithAuth("anonymous"),

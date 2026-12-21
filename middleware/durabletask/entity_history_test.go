@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -217,6 +218,126 @@ func TestOrchestratorEntityLock_ReplaysFunctionsGrantAndRelease(t *testing.T) {
 	_, unlockID, unlockTarget, _, _, unlockParent := findLockAction(t, finalResponse, "entityUnlockSent")
 	if unlockID != lockID || unlockTarget != lockTarget || unlockParent != instanceID {
 		t.Fatalf("unlock action ID=%q target=%q parent=%q", unlockID, unlockTarget, unlockParent)
+	}
+}
+
+// The host acquires a multi-entity lock set sequentially and reports one grant
+// for the whole set, so replay sees a single request, a single grant and one
+// unlock per entity.
+func TestOrchestratorEntityLock_ReplaysMultiEntityGrantAndReleasesEveryEntity(t *testing.T) {
+	first := api.NewEntityID("counter", "a")
+	second := api.NewEntityID("counter", "b")
+	d := Middleware(WithOrchestrator("LockEntities", func(ctx *task.OrchestrationContext) (any, error) {
+		// Passed out of order, the lock set must still be acquired in sorted order.
+		release, err := ctx.LockEntities(second, first)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		var result string
+		err = ctx.CallEntity(second, "read").Await(&result)
+		return result, err
+	}))
+
+	instanceID := "entity-multi-lock-instance"
+	start := executionStartedEvent(t, instanceID, "LockEntities", `""`)
+	firstStarted := orchestratorStartedEvent(t)
+	firstRequest := withEntityParameters(t, encodeOrchestratorRequest(instanceID, nil, [][]byte{
+		firstStarted, start,
+	}))
+	firstEncoded, err := d.runner.loadAndRun(context.Background(), base64.StdEncoding.EncodeToString(firstRequest))
+	if err != nil {
+		t.Fatalf("first multi-lock turn: %v", err)
+	}
+	lockAction, lockID, lockTarget, lockSet, position, parent := findLockAction(
+		t, decodeRunnerResponse(t, firstEncoded), "entityLockRequested")
+	if want := []string{"@counter@a", "@counter@b"}; !slices.Equal(lockSet, want) ||
+		position != 0 || lockTarget != want[0] || parent != instanceID {
+		t.Fatalf("lock request target=%q set=%v position=%d parent=%q, want sorted set starting at %q",
+			lockTarget, lockSet, position, parent, want[0])
+	}
+
+	lockPayload, err := json.Marshal(map[string]any{
+		"id":     lockID,
+		"parent": instanceID,
+		"lockset": []any{
+			map[string]any{"name": "counter", "key": "a"},
+			map[string]any{"name": "counter", "key": "b"},
+		},
+		"pos": position,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockSent := marshalHistoryEvent(t, map[string]any{
+		"eventId": lockAction,
+		"eventSent": map[string]any{
+			"instanceId": lockTarget,
+			"name":       "op",
+			"input":      string(lockPayload),
+		},
+	})
+	lockGranted := marshalHistoryEvent(t, map[string]any{
+		"eventRaised": map[string]any{
+			"name":  lockID,
+			"input": `{"result":"Lock Acquisition Completed"}`,
+		},
+	})
+	secondStarted := orchestratorStartedEvent(t)
+	secondRequest := withEntityParameters(t, encodeOrchestratorRequest(
+		instanceID,
+		[][]byte{firstStarted, start, lockSent},
+		[][]byte{secondStarted, lockGranted},
+	))
+	secondEncoded, err := d.runner.loadAndRun(context.Background(), base64.StdEncoding.EncodeToString(secondRequest))
+	if err != nil {
+		t.Fatalf("replay multi-entity lock grant: %v", err)
+	}
+	callAction, callID, callTarget, operation, _ := findEntityAction(
+		t, decodeRunnerResponse(t, secondEncoded), "entityOperationCalled")
+	if operation != "read" || callTarget != "@counter@b" {
+		t.Fatalf("locked call target=%q operation=%q, want read on @counter@b", callTarget, operation)
+	}
+
+	callPayload, err := json.Marshal(map[string]any{
+		"op":              operation,
+		"signal":          false,
+		"id":              callID,
+		"parent":          instanceID,
+		"parentExecution": "host-execution-id",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	callSent := marshalHistoryEvent(t, map[string]any{
+		"eventId": callAction,
+		"eventSent": map[string]any{
+			"instanceId": callTarget,
+			"name":       "op",
+			"input":      string(callPayload),
+		},
+	})
+	callCompleted := marshalHistoryEvent(t, map[string]any{
+		"eventRaised": map[string]any{
+			"name":  callID,
+			"input": `{"result":"\"value\""}`,
+		},
+	})
+	finalRequest := withEntityParameters(t, encodeOrchestratorRequest(
+		instanceID,
+		[][]byte{firstStarted, start, lockSent, secondStarted, lockGranted, callSent},
+		[][]byte{orchestratorStartedEvent(t), callCompleted},
+	))
+	finalEncoded, err := d.runner.loadAndRun(context.Background(), base64.StdEncoding.EncodeToString(finalRequest))
+	if err != nil {
+		t.Fatalf("replay entity call under multi-entity lock: %v", err)
+	}
+	finalResponse := decodeRunnerResponse(t, finalEncoded)
+	if got := historyStringWrapper(findOrchestrationCompletion(t, finalResponse), "result"); got != `"value"` {
+		t.Fatalf("locked orchestration result = %q, want JSON string %q", got, `"value"`)
+	}
+	if got, want := unlockTargets(t, finalResponse, lockID), []string{"@counter@a", "@counter@b"}; !slices.Equal(got, want) {
+		t.Fatalf("unlock targets = %v, want one release per locked entity %v", got, want)
 	}
 }
 
@@ -609,6 +730,31 @@ func findLockAction(t *testing.T, response protoreflect.Message, wantType protor
 	}
 	t.Fatalf("no %s action in response %v", wantType, response)
 	return 0, "", "", nil, 0, ""
+}
+
+// unlockTargets returns the targets of every unlock action for a critical
+// section, in action order.
+func unlockTargets(t *testing.T, response protoreflect.Message, criticalSectionID string) []string {
+	t.Helper()
+	var targets []string
+	actions := response.Get(historyField(response, "actions")).List()
+	for i := 0; i < actions.Len(); i++ {
+		action := actions.Get(i).Message()
+		send := action.Descriptor().Fields().ByName("sendEntityMessage")
+		if send == nil || !action.Has(send) {
+			continue
+		}
+		message := action.Get(send).Message()
+		selected := message.Descriptor().Fields().ByName("entityUnlockSent")
+		if selected == nil || !message.Has(selected) {
+			continue
+		}
+		payload := message.Get(selected).Message()
+		if historyString(payload, "criticalSectionId") == criticalSectionID {
+			targets = append(targets, historyStringWrapper(payload, "targetInstanceId"))
+		}
+	}
+	return targets
 }
 
 func findOrchestrationCompletion(t *testing.T, response protoreflect.Message) protoreflect.Message {
