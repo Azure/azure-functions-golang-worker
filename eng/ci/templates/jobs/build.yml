@@ -39,9 +39,9 @@ jobs:
 
     steps:
     - task: GoTool@0
-      displayName: 'Install Go 1.25'
+      displayName: 'Install Go 1.26.12'
       inputs:
-        version: '1.25'
+        version: '1.26.12'
 
     # Tell Go to treat this checkout as one big project so all our
     # modules can build together.

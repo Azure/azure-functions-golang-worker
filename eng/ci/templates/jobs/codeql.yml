@@ -50,9 +50,9 @@ jobs:
 
     steps:
     - task: GoTool@0
-      displayName: 'Install Go 1.25'
+      displayName: 'Install Go 1.26.12'
       inputs:
-        version: '1.25'
+        version: '1.26.12'
 
     # Placeholder step. The CodeQL 3000 Init and Finalize tasks
     # are auto-injected by the 1ES template around user steps;

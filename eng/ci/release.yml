@@ -343,9 +343,9 @@ extends:
                   SUBMODULES: $(submodules)
 
               - task: GoTool@0
-                displayName: 'Install Go 1.25'
+                displayName: 'Install Go 1.26.12'
                 inputs:
-                  version: '1.25'
+                  version: '1.26.12'
 
               - bash: |
                   set -euo pipefail
