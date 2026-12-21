@@ -62,6 +62,26 @@ func registerBlobScenarios(app *sdk.App, durable *durabletask.Durable) {
 	startRaw("StartBlobGenerate", "blob-offloading/generate", "BlobGenerate")
 	startRaw("StartBlobFanOut", "blob-offloading/fanout", "BlobFanOut")
 
+	// The host's status payload omits failure details on the Durable Task
+	// Scheduler, so the failure text is read through the management client.
+	// Backends that report failures in the status output have no details and
+	// return an empty body.
+	app.HTTP("BlobFailure", func(w http.ResponseWriter, r *http.Request) {
+		client, ok := durabletask.ClientFromContext(r.Context())
+		if !ok {
+			http.Error(w, "durable client unavailable", http.StatusInternalServerError)
+			return
+		}
+		meta, err := client.FetchOrchestrationMetadata(r.Context(), api.InstanceID(instanceIDFromPath(r, "blob-failure")))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if meta.FailureDetails != nil {
+			fmt.Fprint(w, meta.FailureDetails.ErrorMessage)
+		}
+	}, sdk.WithMethods("get"), sdk.WithRoute("blob-failure/{id}"), sdk.WithAuth("anonymous"), durabletask.ClientInput())
+
 	app.HTTP("BlobEntityRoundTrip", func(w http.ResponseWriter, r *http.Request) {
 		client, ok := durabletask.ClientFromContext(r.Context())
 		if !ok {

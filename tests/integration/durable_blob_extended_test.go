@@ -202,17 +202,20 @@ func TestDurableBlobOffloadingBoundaries(t *testing.T) {
 	t.Run("activity output over the cap fails the orchestration", func(t *testing.T) {
 		id := app.scheduleRaw("/api/blob-offloading/generate", []byte(fmt.Sprintf(`{"size":%d}`, blobCapBytes)))
 		status := app.waitForFailure(id)
-		// Classic Azure Storage carries the failure text in the status
-		// output. The Durable Task Scheduler reports it as failure details,
-		// so the host log is the backend independent record.
-		failure := string(status.Output)
-		if os.Getenv(durableDTSConnectionStringEnv) != "" {
-			if log, err := os.ReadFile(app.hostLog); err == nil {
-				failure += string(log)
-			}
+		// Classic Azure Storage carries the failure text in the status output,
+		// the Durable Task Scheduler in failure details, so read the details.
+		resp, err := durableHTTPClient.Get(app.baseURL + "/api/blob-failure/" + id)
+		if err != nil {
+			t.Fatalf("GET failure details: %v", err)
 		}
+		defer resp.Body.Close()
+		details := readAll(t, resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET failure details: status %d: %s", resp.StatusCode, details)
+		}
+		failure := string(status.Output) + string(details)
 		if !strings.Contains(failure, "offload activity output: large payload exceeds the configured size limit") {
-			t.Fatalf("failure did not name the size limit; status output %.400s", status.Output)
+			t.Fatalf("failure did not name the size limit; status output %.400s, details %.400s", status.Output, details)
 		}
 	})
 
