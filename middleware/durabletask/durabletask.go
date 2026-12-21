@@ -2,6 +2,7 @@ package durabletask
 
 import (
 	"context"
+	"encoding"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -320,10 +321,42 @@ func (d *Durable) activityInputDecoder(fn any) func(context.Context, []byte) (an
 			}
 			return json.RawMessage(wire), nil
 		}
-		// The worker encodes the unchanged value exactly as it does when
-		// offloading is disabled, so only an actual reference changes the wire form.
+		// The worker encodes an unchanged value exactly as it does when
+		// offloading is disabled, so only an actual reference changes the wire
+		// form. A JSON-encoded result is sent as the measured bytes, because
+		// the worker would otherwise marshal it a second time.
+		if workerEncodesJSON(output) {
+			return json.RawMessage(serialized), nil
+		}
 		return output, nil
 	}
+}
+
+// workerEncodesJSON reports whether the worker sends v through encoding/json.
+// It mirrors the worker's return encoding, which sends strings and byte slices
+// without custom marshalers as raw text or bytes, and no value for nil.
+func workerEncodesJSON(v any) bool {
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return false
+		}
+		rv = rv.Elem()
+	}
+	if !rv.IsValid() {
+		return false
+	}
+	t := rv.Type()
+	if marshals(t) || (rv.CanAddr() && marshals(reflect.PointerTo(t))) {
+		return true
+	}
+	isText := t.Kind() == reflect.String && t != reflect.TypeFor[json.Number]()
+	isBytes := t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8
+	return !isText && !isBytes
+}
+
+func marshals(t reflect.Type) bool {
+	return t.Implements(reflect.TypeFor[json.Marshaler]()) || t.Implements(reflect.TypeFor[encoding.TextMarshaler]())
 }
 
 // Wrap implements [sdk.Middleware]. All invocations continue through the

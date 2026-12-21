@@ -102,7 +102,7 @@ func TestDurableBlobOffloadingRoundTrip(t *testing.T) {
 		t.Error("orchestration did not complete after ContinueAsNew")
 	}
 
-	statsResp, err := http.Get(app.baseURL + "/api/blob-offloading/tokens")
+	statsResp, err := durableHTTPClient.Get(app.baseURL + "/api/blob-offloading/tokens")
 	if err != nil {
 		t.Fatalf("GET stored payload token stats: %v", err)
 	}

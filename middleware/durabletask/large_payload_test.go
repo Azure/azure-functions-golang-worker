@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -319,7 +320,7 @@ func (m countingPayloadMarshaler) MarshalJSON() ([]byte, error) {
 	return []byte(fmt.Sprintf("%d", *m.calls)), nil
 }
 
-func TestLargePayloadInlineActivityReturnsUnchangedValue(t *testing.T) {
+func TestLargePayloadInlineActivityResultUsesMeasuredBytes(t *testing.T) {
 	calls := 0
 	options := memoryPayloadOptions(t)
 	options.ThresholdBytes = 128
@@ -331,15 +332,23 @@ func TestLargePayloadInlineActivityReturnsUnchangedValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, raw := output.(json.RawMessage); raw {
-		t.Fatalf("inline output was pre-serialized as %T, which changes the worker's wire type", output)
-	}
 	if calls != 1 {
 		t.Fatalf("adapter measured the output with %d marshals, want 1", calls)
 	}
-	text := d.activityInputDecoder(func(context.Context) (string, error) { return "plain", nil })
-	if output, err := text(t.Context(), nil); err != nil || output != "plain" {
-		t.Fatalf("inline string output = %#v, error %v, want unchanged string", output, err)
+	// The worker marshals the returned value for the host, so it must be the
+	// bytes that were measured rather than a value that marshals again.
+	wire, err := json.Marshal(output)
+	if err != nil || calls != 1 || string(wire) != `{"nested":1,"text":"plain"}` {
+		t.Fatalf("wire = %s after %d marshals, error %v", wire, calls, err)
+	}
+
+	type namedText string
+	for _, value := range []any{"plain", []byte("plain"), namedText("plain"), (*string)(nil), nil} {
+		raw := d.activityInputDecoder(func(context.Context) (any, error) { return value, nil })
+		got, err := raw(t.Context(), nil)
+		if err != nil || !reflect.DeepEqual(got, value) {
+			t.Fatalf("inline %T result = %#v, error %v, want it unchanged for the worker's wire kind", value, got, err)
+		}
 	}
 }
 
@@ -411,6 +420,30 @@ func TestLargePayloadProtobufPreservesPresenceAndIdentity(t *testing.T) {
 	}
 	if !proto.Equal(message, before) {
 		t.Fatal("payload roundtrip changed identity or metadata")
+	}
+}
+
+func TestLargePayloadDisabledMessagesReportEarliestReference(t *testing.T) {
+	plain := newProto(t, "OrchestratorResponse")
+	if err := protojson.Unmarshal([]byte(`{"customStatus":"plain status"}`), plain); err != nil {
+		t.Fatal(err)
+	}
+	before := proto.Clone(plain)
+	first := newProto(t, "EntityBatchRequest")
+	if err := protojson.Unmarshal([]byte(`{"entityState":"blob:v2:first"}`), first); err != nil {
+		t.Fatal(err)
+	}
+	second := newProto(t, "OrchestratorResponse")
+	if err := protojson.Unmarshal([]byte(`{"customStatus":"blob:v1:second"}`), second); err != nil {
+		t.Fatal(err)
+	}
+	messages := []protoreflect.Message{plain.ProtoReflect(), first.ProtoReflect(), second.ProtoReflect()}
+	err := transformPayloadMessages(t.Context(), nil, messages, false)
+	if !errors.Is(err, api.ErrFeatureNotSupported) || !strings.Contains(err.Error(), "EntityBatchRequest.entityState") {
+		t.Fatalf("disabled reference error = %v, want the earliest reference to be reported", err)
+	}
+	if !proto.Equal(plain, before) {
+		t.Fatal("disabled path changed an application payload")
 	}
 }
 
