@@ -242,6 +242,43 @@ func TestDurableBlobOffloadingBoundaries(t *testing.T) {
 		}
 	})
 
+	t.Run("byte slice results reach the orchestration in the same shape", func(t *testing.T) {
+		type shape struct {
+			AsBytesError   string `json:"asBytesError"`
+			AsBytesMatches bool   `json:"asBytesMatches"`
+			AsStringError  string `json:"asStringError"`
+			StringIsBase64 bool   `json:"stringIsBase64"`
+			AsAnyKind      string `json:"asAnyKind"`
+		}
+		for _, activity := range []string{"BlobGenerateBytes", "BlobGenerateNamedBytes"} {
+			var inline, offloaded shape
+			for _, tc := range []struct {
+				size      int
+				offloaded bool
+				got       *shape
+			}{
+				{blobThresholdBytes / 4, false, &inline},
+				{blobThresholdBytes, true, &offloaded},
+			} {
+				before := app.blobTokenStats()
+				id := app.scheduleRaw("/api/blob-offloading/bytes", []byte(fmt.Sprintf(`{"size":%d,"activity":%q}`, tc.size, activity)))
+				status := app.waitForCompletion(id)
+				if err := json.Unmarshal(status.Output, tc.got); err != nil {
+					t.Fatalf("%s decode shape %s: %v", activity, status.Output, err)
+				}
+				// A byte slice marshals to base64 text, so its serialized size is a third larger.
+				stored := app.blobTokenStats().TokenCount - before.TokenCount
+				if (stored > 0) != tc.offloaded {
+					t.Fatalf("%s %d bytes stored %d tokens, offloaded want %v", activity, tc.size, stored, tc.offloaded)
+				}
+			}
+			t.Logf("%s inline shape %+v, offloaded shape %+v", activity, inline, offloaded)
+			if inline != offloaded {
+				t.Fatalf("%s: orchestration sees %+v inline but %+v once offloaded", activity, inline, offloaded)
+			}
+		}
+	})
+
 	t.Run("reserved key is rejected when offloading is enabled", func(t *testing.T) {
 		status, response := app.postRaw("/api/blob-offloading/echo", []byte(reservedKeyPayload))
 		if status != http.StatusInternalServerError || !strings.Contains(string(response), "reserved") {

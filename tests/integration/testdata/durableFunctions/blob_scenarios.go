@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +37,9 @@ func registerBlobScenarios(app *sdk.App, durable *durabletask.Durable) {
 	durable.Orchestrator("BlobFanOut", BlobFanOut)
 	durable.Activity("BlobAnyEcho", BlobAnyEcho)
 	durable.Activity("BlobGenerateString", BlobGenerateString)
+	durable.Orchestrator("BlobBytes", BlobBytes)
+	durable.Activity("BlobGenerateBytes", BlobGenerateBytes)
+	durable.Activity("BlobGenerateNamedBytes", BlobGenerateNamedBytes)
 
 	startRaw := func(name, route, orchestration string) {
 		app.HTTP(name, func(w http.ResponseWriter, r *http.Request) {
@@ -61,6 +66,7 @@ func registerBlobScenarios(app *sdk.App, durable *durabletask.Durable) {
 	startRaw("StartBlobEcho", "blob-offloading/echo", "BlobEcho")
 	startRaw("StartBlobGenerate", "blob-offloading/generate", "BlobGenerate")
 	startRaw("StartBlobFanOut", "blob-offloading/fanout", "BlobFanOut")
+	startRaw("StartBlobBytes", "blob-offloading/bytes", "BlobBytes")
 
 	// The host's status payload omits failure details on the Durable Task
 	// Scheduler, so the failure text is read through the management client.
@@ -177,6 +183,77 @@ func BlobFanOut(ctx *task.OrchestrationContext) (any, error) {
 		total += len(generated)
 	}
 	return total, nil
+}
+
+// namedBytes is a byte slice with its own type, which the worker treats like
+// []byte.
+type namedBytes []byte
+
+// bytesRequest names the activity to call and how many bytes it returns.
+type bytesRequest struct {
+	Size     int    `json:"size"`
+	Activity string `json:"activity"`
+}
+
+// BytesShape reports how an activity's byte result decoded in the
+// orchestration. Each field is a fact about the value, not the value, so the
+// reports for different sizes can be compared.
+type BytesShape struct {
+	AsBytesError   string `json:"asBytesError"`
+	AsBytesMatches bool   `json:"asBytesMatches"`
+	AsStringError  string `json:"asStringError"`
+	// StringIsBase64 is true when the value decoded as a string is the base64
+	// text of the bytes, which is how encoding/json writes a byte slice.
+	StringIsBase64 bool   `json:"stringIsBase64"`
+	AsAnyKind      string `json:"asAnyKind"`
+}
+
+func bytesPattern(size int) []byte {
+	b := make([]byte, size)
+	for i := range b {
+		b[i] = byte(i*31 + 7)
+	}
+	return b
+}
+
+// BlobBytes calls an activity that returns bytes and reports the shape in
+// which the orchestration receives them.
+func BlobBytes(ctx *task.OrchestrationContext) (any, error) {
+	var request bytesRequest
+	if err := ctx.GetInput(&request); err != nil {
+		return nil, err
+	}
+	result := ctx.CallActivity(request.Activity, task.WithActivityInput(generateRequest{Size: request.Size}))
+	want := bytesPattern(request.Size)
+	var shape BytesShape
+
+	var asBytes []byte
+	if err := result.Await(&asBytes); err != nil {
+		shape.AsBytesError = err.Error()
+	} else {
+		shape.AsBytesMatches = bytes.Equal(asBytes, want)
+	}
+	var asString string
+	if err := result.Await(&asString); err != nil {
+		shape.AsStringError = err.Error()
+	} else {
+		shape.StringIsBase64 = asString == base64.StdEncoding.EncodeToString(want)
+	}
+	var asAny any
+	if err := result.Await(&asAny); err != nil {
+		shape.AsAnyKind = "error: " + err.Error()
+	} else {
+		shape.AsAnyKind = fmt.Sprintf("%T", asAny)
+	}
+	return shape, nil
+}
+
+func BlobGenerateBytes(_ context.Context, request generateRequest) ([]byte, error) {
+	return bytesPattern(request.Size), nil
+}
+
+func BlobGenerateNamedBytes(_ context.Context, request generateRequest) (namedBytes, error) {
+	return namedBytes(bytesPattern(request.Size)), nil
 }
 
 func BlobAnyEcho(_ context.Context, input any) (any, error) {

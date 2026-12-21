@@ -65,7 +65,9 @@ The same configuration covers orchestration history and actions, activity
 inputs and results, entity state, operation inputs and results, entity actions,
 and management requests and responses supported by durabletask-go. Application
 handlers see their original JSON values, not storage references. The upstream
-store writes native `blob:v2:` tokens and reads `blob:v1:` as well.
+store writes native `blob:v2:` tokens and reads `blob:v1:` as well. An activity
+returning `[]byte` reaches the orchestration as the same base64 JSON string
+whether or not its result is offloaded.
 
 Functions needs a distinct transport representation. Its activity binding parses
 inputs as JSON before dispatch, and the Azure Storage backend interprets raw
