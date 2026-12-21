@@ -366,6 +366,42 @@ func TestLargePayloadActivityRejectsInvalidUTF8Output(t *testing.T) {
 	}
 }
 
+// A stored reference would hide invalid UTF-8 that protobuf rejects inline, and
+// hydration would then replace it with U+FFFD.
+func TestLargePayloadRejectsInvalidUTF8BeforeOffloading(t *testing.T) {
+	invalid := `"` + strings.Repeat("a", 256) + "\xff\""
+	for _, threshold := range []int{8, 128, 1024} {
+		options := memoryPayloadOptions(t)
+		options.ThresholdBytes = threshold
+		d := Middleware(WithLargePayloads(options))
+
+		if _, err := transformPayload(t.Context(), options, invalid, true); err == nil || !strings.Contains(err.Error(), "not valid UTF-8") {
+			t.Fatalf("threshold %d scalar error = %v", threshold, err)
+		}
+
+		d.Orchestrator("bad", func(ctx *task.OrchestrationContext) (any, error) {
+			return json.RawMessage(invalid), nil
+		})
+		encoded := base64.StdEncoding.EncodeToString(encodeOrchestratorRequest("instance", nil, [][]byte{
+			orchestratorStartedEvent(t), executionStartedEvent(t, "instance", "bad", ""),
+		}))
+		if _, err := d.runner.loadAndRun(t.Context(), encoded); err == nil || !strings.Contains(err.Error(), "not valid UTF-8") {
+			t.Fatalf("threshold %d orchestration error = %v", threshold, err)
+		}
+
+		d.Entity("bad", func(ctx *task.EntityContext) (any, error) {
+			return json.RawMessage(invalid), nil
+		})
+		batch := marshalEntityBatch(t, map[string]any{
+			"instanceId": "@bad@key",
+			"operations": []any{map[string]any{"operation": "op", "requestId": "75c3c988-b119-46da-b267-6f1b9d7ac930"}},
+		})
+		if _, err := runEntityBatch(t.Context(), d.registry, batch, options); err == nil || !strings.Contains(err.Error(), "not valid UTF-8") {
+			t.Fatalf("threshold %d entity error = %v", threshold, err)
+		}
+	}
+}
+
 func TestLargePayloadActivityReplacementAndFailures(t *testing.T) {
 	options := memoryPayloadOptions(t)
 	d := Middleware(WithLargePayloads(options))
