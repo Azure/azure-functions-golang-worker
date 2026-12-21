@@ -352,6 +352,17 @@ func TestLargePayloadInlineActivityResultUsesMeasuredBytes(t *testing.T) {
 	}
 }
 
+func TestLargePayloadActivityRejectsInvalidUTF8Output(t *testing.T) {
+	options := memoryPayloadOptions(t)
+	options.ThresholdBytes = 128
+	d := Middleware(WithLargePayloads(options))
+	invalid := json.RawMessage("\"" + strings.Repeat("a", 256) + "\xff\"")
+	adapter := d.activityInputDecoder(func(context.Context) (any, error) { return invalid, nil })
+	if _, err := adapter(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "not valid UTF-8") {
+		t.Fatalf("above threshold invalid UTF-8 result error = %v", err)
+	}
+}
+
 func TestLargePayloadActivityReplacementAndFailures(t *testing.T) {
 	options := memoryPayloadOptions(t)
 	d := Middleware(WithLargePayloads(options))
