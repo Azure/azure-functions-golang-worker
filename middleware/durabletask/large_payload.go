@@ -64,7 +64,7 @@ func transformPayload(ctx context.Context, options *api.LargePayloadOptions, val
 		return value, nil
 	}
 	if externalize {
-		if err := rejectPayloadEnvelope(value); err != nil {
+		if err := validateOutgoingPayload(value); err != nil {
 			return "", err
 		}
 	}

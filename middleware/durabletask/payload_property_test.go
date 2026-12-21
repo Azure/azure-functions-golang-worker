@@ -28,6 +28,11 @@ func FuzzLargePayloadRoundTrip(f *testing.F) {
 		stored, err := transformPayload(t.Context(), options, value, true)
 
 		switch {
+		case !utf8.ValidString(value):
+			if err == nil || !strings.Contains(err.Error(), "not valid UTF-8") {
+				t.Fatalf("invalid UTF-8 %q: error=%v", value, err)
+			}
+			return
 		case rejectPayloadEnvelope(value) != nil:
 			if !errors.Is(err, api.ErrLargePayloadReference) {
 				t.Fatalf("reserved key %q: error=%v, want ErrLargePayloadReference", value, err)

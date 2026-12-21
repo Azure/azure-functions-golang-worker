@@ -257,6 +257,34 @@ func TestDisabledPayloadsKeepInlineObjectsWithReservedKey(t *testing.T) {
 	}
 }
 
+func TestFunctionsPayloadRawManagementRejectsInvalidUTF8(t *testing.T) {
+	invalid := `"` + strings.Repeat("a", 256) + "\xff\""
+	for _, threshold := range []int{8, 128, 1024} {
+		options := memoryPayloadOptions(t)
+		options.ThresholdBytes = threshold
+		client := NewClient(rejectedPayloadConnection{}, WithClientLargePayloads(options))
+		for name, call := range map[string]func() error{
+			"schedule": func() error {
+				_, err := client.ScheduleNewOrchestration(t.Context(), "echo", api.WithRawInput(invalid))
+				return err
+			},
+			"event": func() error {
+				return client.RaiseEvent(t.Context(), "id", "event", api.WithRawEventData(invalid))
+			},
+			"terminate": func() error {
+				return client.TerminateOrchestration(t.Context(), "id", api.WithRawOutput(invalid))
+			},
+			"signal": func() error {
+				return client.SignalEntity(t.Context(), api.NewEntityID("echo", "key"), "echo", api.WithRawSignalInput(invalid))
+			},
+		} {
+			if err := call(); err == nil || !strings.Contains(err.Error(), "not valid UTF-8") {
+				t.Fatalf("%s threshold=%d error=%v", name, threshold, err)
+			}
+		}
+	}
+}
+
 func TestFunctionsPayloadRawManagementCollision(t *testing.T) {
 	for _, threshold := range []int{8, 1024} {
 		options := memoryPayloadOptions(t)

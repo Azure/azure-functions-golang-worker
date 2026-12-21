@@ -103,7 +103,7 @@ func (c *Client) configurePayloads(options *api.LargePayloadOptions) {
 func payloadValidationOption[Request proto.Message, Option ~func(Request, api.DataConverter) error](_ Option) Option {
 	return func(request Request, _ api.DataConverter) error {
 		return rewritePayloadFields(request.ProtoReflect(), func(value string) (string, error) {
-			return value, rejectPayloadEnvelope(value)
+			return value, validateOutgoingPayload(value)
 		})
 	}
 }

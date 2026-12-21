@@ -79,6 +79,8 @@ transports upstream references inside a versioned JSON object:
 ```
 
 `$durabletaskPayload` is reserved at the top level of a payload object.
+Payload text must be valid UTF-8, as it is without offloading, and is rejected
+before it can be stored.
 Application outputs and management inputs, including raw-input options, using that key are rejected rather
 than accidentally hydrated. A rejected orchestration or entity payload fails that
 invocation rather than the individual task, so avoid the key in application data.

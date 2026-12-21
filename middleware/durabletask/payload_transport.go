@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/microsoft/durabletask-go/api"
 	"google.golang.org/grpc"
@@ -37,6 +39,16 @@ func envelopeObject(value string) (map[string]json.RawMessage, bool) {
 	}
 	var object map[string]json.RawMessage
 	return object, json.Unmarshal([]byte(value), &object) == nil && object != nil
+}
+
+// validateOutgoingPayload rejects text that protobuf would refuse inline. A
+// stored reference would otherwise hide invalid UTF-8, and JSON decoding after
+// hydration would silently replace it with U+FFFD.
+func validateOutgoingPayload(value string) error {
+	if !utf8.ValidString(value) {
+		return errors.New("durabletask: payload is not valid UTF-8")
+	}
+	return rejectPayloadEnvelope(value)
 }
 
 func rejectPayloadEnvelope(value string) error {
