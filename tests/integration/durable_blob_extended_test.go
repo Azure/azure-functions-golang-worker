@@ -265,6 +265,10 @@ func TestDurableBlobOffloadingBoundaries(t *testing.T) {
 func TestDurableBlobOffloadingDisabledControl(t *testing.T) {
 	storage, payloadSetting := skipWithoutBlobStorage(t)
 	env := blobHostEnvironment(storage, payloadSetting, "")
+	// The fixture enables offloading from either setting, and the host inherits
+	// the process environment, so both are cleared for the control.
+	env[durableBlobConnectionStringEnv] = ""
+	env[durableBlobAccountURLEnv] = ""
 	env["DURABLE_TEST_BLOB_CONTROL"] = "1"
 	host, _ := startDurableHost(t, env)
 	app := &durableApp{t: t, baseURL: host.URL()}

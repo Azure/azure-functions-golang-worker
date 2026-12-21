@@ -223,26 +223,37 @@ func transformPayloadMessages(ctx context.Context, options *api.LargePayloadOpti
 	}
 	values := make([]string, len(fields))
 	errs := make([]error, len(fields))
-	var workers sync.WaitGroup
-	slots := make(chan struct{}, maxConcurrentPayloadOperations)
-	for i, field := range fields {
-		slots <- struct{}{}
-		workers.Go(func() {
-			defer func() { <-slots }()
-			// Store, resolver and token store are caller supplied, and this
-			// goroutine is outside the invocation's panic recovery.
-			defer func() {
-				if r := recover(); r != nil {
-					errs[i] = fmt.Errorf("durabletask: payload store panic: %v", r)
-				}
-			}()
-			values[i], errs[i] = transformPayload(ctx, options, field.value(), externalize)
-			if errs[i] == nil && externalize {
-				values[i], errs[i] = wrapPayloadReference(values[i], store)
+	transform := func(i int) {
+		// Store, resolver and token store are caller supplied, and a pooled
+		// goroutine is outside the invocation's panic recovery.
+		defer func() {
+			if r := recover(); r != nil {
+				errs[i] = fmt.Errorf("durabletask: payload store panic: %v", r)
 			}
-		})
+		}()
+		values[i], errs[i] = transformPayload(ctx, options, fields[i].value(), externalize)
+		if errs[i] == nil && externalize {
+			values[i], errs[i] = wrapPayloadReference(values[i], store)
+		}
 	}
-	workers.Wait()
+	if options == nil {
+		// Without offloading there is no store I/O to overlap, only reference
+		// detection, so replay does not pay for goroutines on every history.
+		for i := range fields {
+			transform(i)
+		}
+	} else {
+		var workers sync.WaitGroup
+		slots := make(chan struct{}, maxConcurrentPayloadOperations)
+		for i := range fields {
+			slots <- struct{}{}
+			workers.Go(func() {
+				defer func() { <-slots }()
+				transform(i)
+			})
+		}
+		workers.Wait()
+	}
 	for i, field := range fields {
 		if errs[i] != nil {
 			return field.wrap(errs[i])
