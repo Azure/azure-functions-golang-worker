@@ -17,7 +17,7 @@ func runEntityBatch(ctx context.Context, registry *task.TaskRegistry, encoded st
 		return "", fmt.Errorf("durabletask: decode entity batch base64: %w", err)
 	}
 
-	executor, ok := task.NewTaskExecutor(registry).(task.EntityExecutor)
+	executor, ok := task.NewTaskExecutor(registry, invocationExecutorOption(ctx)).(task.EntityExecutor)
 	if !ok {
 		return "", fmt.Errorf("durabletask: upstream executor does not support entity batches")
 	}

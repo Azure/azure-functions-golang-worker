@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"log/slog"
 
 	"github.com/microsoft/durabletask-go/api"
 	"github.com/microsoft/durabletask-go/task"
@@ -52,8 +51,7 @@ func (r *orchestrationRunner) loadAndRun(ctx context.Context, encodedRequest str
 		return "", fmt.Errorf("durabletask: parse orchestrator request: %w", err)
 	}
 
-	logger := slog.New(&replayLogHandler{Handler: slog.Default().Handler(), invocation: ctx})
-	executor := task.NewTaskExecutor(r.registry, task.WithLogger(logger))
+	executor := task.NewTaskExecutor(r.registry, invocationExecutorOption(ctx))
 	results, err := executeOrchestrator(
 		ctx,
 		executor.ExecuteOrchestrator,

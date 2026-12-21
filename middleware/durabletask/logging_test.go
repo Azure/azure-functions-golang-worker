@@ -26,12 +26,12 @@ func (h *contextCheckingLogHandler) Handle(ctx context.Context, _ slog.Record) e
 	return h.err
 }
 
-func TestReplayLogHandler_RespectsCustomHandler(t *testing.T) {
+func TestInvocationLogHandler_RespectsCustomHandler(t *testing.T) {
 	invocation, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	wantErr := errors.New("log sink unavailable")
 	base := &contextCheckingLogHandler{expected: invocation, err: wantErr}
-	handler := &replayLogHandler{Handler: base, invocation: invocation}
+	handler := &invocationLogHandler{Handler: base, invocation: invocation}
 	logger := slog.New(handler)
 	logger.Info("filtered")
 	if base.handled {

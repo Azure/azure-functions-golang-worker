@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -306,6 +307,57 @@ func TestRunEntityBatch_IsSignalIsAlwaysFalse(t *testing.T) {
 	if len(seen) != 2 || seen[0] || seen[1] {
 		t.Fatalf("IsSignal values = %v, want [false false]", seen)
 	}
+}
+
+type invocationKey struct{}
+
+type recordingLogHandler struct {
+	contexts *[]context.Context
+}
+
+func (h recordingLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h recordingLogHandler) Handle(ctx context.Context, _ slog.Record) error {
+	*h.contexts = append(*h.contexts, ctx)
+	return nil
+}
+
+func (h recordingLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h recordingLogHandler) WithGroup(string) slog.Handler { return h }
+
+// Entity handlers get no invocation context from upstream, so the runner must
+// bind their logger to it for invocation IDs and trace correlation.
+func TestRunEntityBatch_LoggerCarriesInvocationContext(t *testing.T) {
+	var contexts []context.Context
+	previous := slog.Default()
+	slog.SetDefault(slog.New(recordingLogHandler{contexts: &contexts}))
+	defer slog.SetDefault(previous)
+
+	d := Middleware(WithEntity("logger", func(ctx *task.EntityContext) (any, error) {
+		ctx.Logger().Info("from entity")
+		return nil, nil
+	}))
+	encoded := marshalEntityBatch(t, map[string]any{
+		"instanceId": "@logger@key",
+		"operations": []any{
+			map[string]any{"operation": "log", "requestId": "0c0c3a54-8e61-43c5-8d3d-0a46f5c2a3a4"},
+		},
+	})
+	invocation := context.WithValue(context.Background(), invocationKey{}, "invocation")
+	result, err := runEntityBatch(invocation, d.registry, encoded)
+	if err != nil {
+		t.Fatalf("run entity batch: %v", err)
+	}
+	if result == "" {
+		t.Fatal("empty entity batch result")
+	}
+	for _, logged := range contexts {
+		if logged.Value(invocationKey{}) == "invocation" {
+			return
+		}
+	}
+	t.Fatalf("no entity log record carried the invocation context (%d records)", len(contexts))
 }
 
 func marshalEntityBatch(t *testing.T, request map[string]any) string {
