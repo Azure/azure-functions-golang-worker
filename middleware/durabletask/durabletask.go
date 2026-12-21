@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/azure/azure-functions-golang-worker/sdk"
 	"github.com/microsoft/durabletask-go/api"
@@ -309,6 +311,11 @@ func (d *Durable) activityInputDecoder(fn any) func(context.Context, []byte) (an
 		serialized, err := json.Marshal(output)
 		if err != nil {
 			return nil, fmt.Errorf("durabletask: serialize activity output: %w", err)
+		}
+		// The worker rejects JSON that is not UTF-8, and a stored reference
+		// would otherwise hide it.
+		if !utf8.Valid(serialized) {
+			return nil, errors.New("durabletask: serialize activity output: JSON is not valid UTF-8")
 		}
 		externalized, err := transformPayload(ctx, payloads, string(serialized), true)
 		if err != nil {
