@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 from urllib.error import HTTPError
 from urllib.parse import unquote
 from urllib.request import Request
@@ -95,9 +95,16 @@ class ReleaseTests(unittest.TestCase):
         self.start_patch("git", return_value=COMMIT)
         self.start_patch("remote_commit", side_effect=lambda tag: self.tags.get(tag))
         self.run = self.start_patch("subprocess.run", side_effect=self.run_command)
+        self.go_version = "go1.26.12"
         self.version_command = self.start_patch(
             "subprocess.check_output", return_value=f"proxy 1.0.1 (commit {COMMIT})\n",
+            side_effect=self.check_output,
         )
+
+    def check_output(self, command, **kwargs):
+        if command[:2] == ["go", "version"]:
+            return f"{command[2]}: {self.go_version}\n"
+        return DEFAULT
 
     def start_patch(self, name, **kwargs):
         patcher = patch(f"release.{name}", **kwargs)
@@ -183,6 +190,23 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(release.ReleaseError, "version/source mismatch"):
             self.prepare()
         self.assertEqual(self.github.writes, [])
+
+    def test_proxy_built_with_vulnerable_go_fails_before_tags_on_build_and_reuse(self):
+        for reuse in (False, True):
+            with self.subTest(reuse=reuse):
+                if reuse:
+                    self.existing_proxy()
+                for version in ("go1.25.14", "go1.26.9", "devel go1.27-abc"):
+                    self.go_version = version
+                    with self.assertRaisesRegex(release.ReleaseError, "go1.26.10 or later"):
+                        self.prepare()
+                    self.assertFalse((self.directory / "release-plan.json").exists())
+                for version in ("go1.26.10", "go1.27.3"):
+                    self.go_version = version
+                    self.prepare()
+                    (self.directory / "release-plan.json").unlink()
+        self.assertEqual(self.github.writes, [])
+        self.assertEqual(self.tags, {ROOT_TAG: COMMIT, PROXY_TAG: OLD_COMMIT})
 
     def test_partial_root_upload_stays_draft_and_retry_reuses_proxy(self):
         self.prepare()

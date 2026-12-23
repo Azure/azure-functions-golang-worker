@@ -19,6 +19,8 @@ ORIGIN = f"https://github.com/{REPOSITORY}"
 ASSET = "proxy-linux-amd64"
 CHECKSUM = f"{ASSET}.sha256"
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+# GO-2026-6809 (crypto/x509) is fixed in go1.26.10.
+MINIMUM_GO = (1, 26, 10)
 
 
 class ReleaseError(RuntimeError):
@@ -134,6 +136,18 @@ def verify_files(directory, version, commit):
     print(output)
 
 
+def verify_toolchain(directory):
+    binary = (directory / ASSET).resolve()
+    output = subprocess.check_output(
+        ["go", "version", str(binary)], text=True, env=dict(os.environ, GOTOOLCHAIN="local"),
+    ).strip()
+    match = re.fullmatch(r".*: go([0-9]+)\.([0-9]+)(?:\.([0-9]+))?", output)
+    if not match or tuple(int(part or 0) for part in match.groups()) < MINIMUM_GO:
+        minimum = "go" + ".".join(map(str, MINIMUM_GO))
+        raise ReleaseError(f"Proxy must be built with {minimum} or later: {output!r}")
+    print(output)
+
+
 def download_proxy(github, release, directory):
     if release is None or release["draft"] or release["prerelease"]:
         raise ReleaseError("Proxy tag exists without a published stable proxy release. Recover its original assets; do not rebuild this version.")
@@ -173,6 +187,7 @@ def prepare(github, directory, root_tag, commit):
         digest = hashlib.sha256((directory / ASSET).read_bytes()).hexdigest()
         (directory / CHECKSUM).write_bytes(f"{digest}  {ASSET}\n".encode())
     verify_files(directory, version, source)
+    verify_toolchain(directory)
     plan = {"root_tag": root_tag, "commit": commit, "version": version, "source": source, "reused": reused}
     (directory / "release-plan.json").write_text(json.dumps(plan, indent=2) + "\n")
 
