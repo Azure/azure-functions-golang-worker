@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 
 	"github.com/azure/azure-functions-golang-worker/sdk"
@@ -24,6 +25,11 @@ type Durable struct {
 	registry *task.TaskRegistry
 	runner   *orchestrationRunner
 	provided []sdk.FunctionRegistration
+
+	// names holds the lower-cased name of every registered function. The
+	// Functions host indexes functions by name regardless of case or trigger
+	// type, so an orchestrator, activity, or entity may not share a name.
+	names map[string]struct{}
 
 	// closed records that the app has already collected ProvidedFunctions,
 	// which happens inside [sdk.App.Use]. Registrations made after that point
@@ -93,6 +99,7 @@ func Middleware(opts ...Option) *Durable {
 	d := &Durable{
 		registry: r,
 		runner:   &orchestrationRunner{registry: r},
+		names:    make(map[string]struct{}),
 	}
 	for _, opt := range opts {
 		opt(d)
@@ -113,6 +120,7 @@ func Middleware(opts ...Option) *Durable {
 // been passed to [sdk.App.Use] (see [Durable.Activity] for why).
 func (d *Durable) Orchestrator(name string, o task.Orchestrator) *Durable {
 	d.mustBeOpen("Orchestrator", name)
+	d.claimName("orchestrator", name)
 	if err := d.registry.AddOrchestratorN(name, o); err != nil {
 		panic(fmt.Sprintf("durabletask: register orchestrator %q: %v", name, err))
 	}
@@ -162,6 +170,7 @@ func (d *Durable) Orchestrator(name string, o task.Orchestrator) *Durable {
 //	app.Use(d)
 func (d *Durable) Activity(name string, fn any) *Durable {
 	d.mustBeOpen("Activity", name)
+	d.claimName("activity", name)
 	validateActivity(name, fn)
 	d.provided = append(d.provided, sdk.FunctionRegistration{
 		Name:    name,
@@ -187,6 +196,7 @@ func (d *Durable) Activity(name string, fn any) *Durable {
 func (d *Durable) Entity(name string, e task.Entity) *Durable {
 	d.mustBeOpen("Entity", name)
 	rejectWildcardEntity(name)
+	d.claimName("entity", name)
 	if err := d.registry.AddEntityN(name, e); err != nil {
 		panic(fmt.Sprintf("durabletask: register entity %q: %v", name, err))
 	}
@@ -204,6 +214,7 @@ func (d *Durable) Entity(name string, e task.Entity) *Durable {
 func (d *Durable) EntityFactory(name string, factory task.EntityFactory) *Durable {
 	d.mustBeOpen("EntityFactory", name)
 	rejectWildcardEntity(name)
+	d.claimName("entity factory", name)
 	if err := d.registry.AddEntityFactoryN(name, factory); err != nil {
 		panic(fmt.Sprintf("durabletask: register entity factory %q: %v", name, err))
 	}
@@ -381,6 +392,19 @@ func (d *Durable) mustBeOpen(method, name string) {
 	panic(fmt.Sprintf("durabletask: %s(%q) was called after app.Use; register orchestrations, "+
 		"activities, and entities before passing the middleware to app.Use, or supply them as options "+
 		"(durabletask.Middleware(durabletask.With%s(...)))", method, name, method))
+}
+
+// claimName panics when another orchestrator, activity, or entity already uses
+// name, ignoring case. The Functions host rejects the whole app at startup when
+// two functions share a name, even with different trigger types, so failing at
+// registration reports the clash where it is made.
+func (d *Durable) claimName(kind, name string) {
+	key := strings.ToLower(name)
+	if _, exists := d.names[key]; exists {
+		panic(fmt.Sprintf("durabletask: register %s %q: a durable function with this name, ignoring case, "+
+			"is already registered; function names must be unique across orchestrators, activities, and entities", kind, name))
+	}
+	d.names[key] = struct{}{}
 }
 
 // Shutdown implements [sdk.ShutdownProvider]. It closes the durable client's

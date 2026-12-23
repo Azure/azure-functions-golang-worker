@@ -257,6 +257,42 @@ func TestEntityFactorySupportsReflectedObjectsAndCleanup(t *testing.T) {
 		t.Fatal("batch Close was not called")
 	}
 }
+// Entity and orchestrator names, or any durable function names differing only by
+// case, clash in the Functions host index even though they use different
+// triggers. The host would reject the whole app, so registration must refuse them.
+func TestRegistrationRejectsNameClashAcrossTriggersIgnoringCase(t *testing.T) {
+	orchestrator := func(*task.OrchestrationContext) (any, error) { return nil, nil }
+	entity := func(*task.EntityContext) (any, error) { return nil, nil }
+	factory := func(task.EntityFactoryContext) (task.EntityBatch, error) {
+		return task.EntityBatch{Entity: entity}, nil
+	}
+	activity := func(context.Context) error { return nil }
+	register := map[string]func(*Durable, string){
+		"orchestrator":   func(d *Durable, n string) { d.Orchestrator(n, orchestrator) },
+		"activity":       func(d *Durable, n string) { d.Activity(n, activity) },
+		"entity":         func(d *Durable, n string) { d.Entity(n, entity) },
+		"entity factory": func(d *Durable, n string) { d.EntityFactory(n, factory) },
+	}
+	for firstKind, first := range register {
+		for secondKind, second := range register {
+			t.Run(firstKind+" then "+secondKind, func(t *testing.T) {
+				d := Middleware()
+				first(d, "Counter")
+				defer func() {
+					msg, _ := recover().(string)
+					if !strings.Contains(msg, "unique across orchestrators, activities, and entities") {
+						t.Fatalf("panic = %q, want a function name clash error", msg)
+					}
+					if len(d.ProvidedFunctions()) != 1 {
+						t.Fatalf("provided %d functions, want only the first", len(d.ProvidedFunctions()))
+					}
+				}()
+				second(d, "counter")
+			})
+		}
+	}
+}
+
 func TestEntityRegistrationRejectsInvalidInput(t *testing.T) {
 	handler := func(*task.EntityContext) (any, error) { return nil, nil }
 	factory := func(task.EntityFactoryContext) (task.EntityBatch, error) {
@@ -326,8 +362,8 @@ func (h recordingLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
 
 func (h recordingLogHandler) WithGroup(string) slog.Handler { return h }
 
-// Entity handlers get no invocation context from upstream, so the runner must
-// bind their logger to it for invocation IDs and trace correlation.
+// Upstream's entity logger is not bound to the invocation context, so the runner
+// must bind it for invocation IDs and trace correlation.
 func TestRunEntityBatch_LoggerCarriesInvocationContext(t *testing.T) {
 	var contexts []context.Context
 	previous := slog.Default()
