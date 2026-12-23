@@ -14,6 +14,7 @@ func main() {
 	durable := durabletask.Middleware()
 	durable.Orchestrator("HelloCities", HelloCities)
 	durable.Activity("SayHello", SayHello)
+	durable.Entity("counter", Counter)
 	app.Use(durable)
 
 	app.HTTP("start", StartHelloCities,
@@ -97,8 +98,89 @@ avoids the ordering question entirely:
 app.Use(durabletask.Middleware(
 	durabletask.WithOrchestrator("HelloCities", HelloCities),
 	durabletask.WithActivity("SayHello", SayHello),
+	durabletask.WithEntity("counter", Counter),
 ))
 ```
+
+## Entities
+
+Register a Functions entity with a durabletask-go `task.Entity` function. The host delivers each
+serialized operation batch to the upstream durabletask-go executor, which
+applies operations in order and returns state changes, results, and emitted
+actions to the host:
+
+```go
+func Counter(ctx *task.EntityContext) (any, error) {
+	count := 0
+	if ctx.HasState() {
+		if err := ctx.GetState(&count); err != nil {
+			return nil, err
+		}
+	}
+	switch ctx.Operation {
+	case "add":
+		var increment int
+		if err := ctx.GetInput(&increment); err != nil {
+			return nil, err
+		}
+		count += increment
+		if err := ctx.SetState(count); err != nil {
+			return nil, err
+		}
+		return count, nil
+	case "get":
+		return count, nil
+	default:
+		return nil, fmt.Errorf("unknown operation %q", ctx.Operation)
+	}
+}
+```
+
+Handlers receive upstream's `*task.EntityContext` unchanged, so state, input,
+signals, scheduled signals, and orchestration starts work as in durabletask-go.
+Entity names are matched case-insensitively. Operation names are passed to
+function-style handlers exactly as sent, so compare them yourself. Reflected
+entity objects match operation names case-insensitively. For object-style
+entities, register a factory built with upstream's reflection helpers:
+
+```go
+type Tally struct{ task.EntityObjectBase[int] }
+
+func (t *Tally) Add(n int) int { *t.State() += n; return *t.State() }
+
+d.EntityFactory("Tally", task.NewEntityObjectFactory[int, *Tally](
+	func(task.EntityFactoryContext) (*Tally, error) { return &Tally{}, nil }))
+```
+
+`task.NewEntityFor[S]()` registers state-dispatched operations with `d.Entity`.
+Orchestrations can use durabletask-go's entity calls, signals, and locks. The
+adapter translates the Functions host's legacy event history during replay.
+Configure the host's `entityMessageReorderWindowInMinutes` as `0` for
+orchestrations that use entities. Current extension bundles already force this
+value when their Durable Task Scheduler provider is loaded, so the setting is
+normally a safeguard. durabletask-go does not implement a positive reorder
+window, so if a host does deliver one, entity history or emitted entity actions
+with a nonzero window fail explicitly rather than silently changing the ordering
+guarantee.
+The host's default rollback behavior is supported; setting
+`rollbackEntityOperationsOnExceptions` to `false` is rejected.
+
+The Functions entity batch does not identify whether an operation arrived as a
+call or a signal. Accordingly, `task.EntityContext.IsSignal` is always `false`;
+entity handlers must not rely on distinguishing those request types. The host still routes calls and signals, and uses results
+only for calls. In orchestration history, the adapter uses the upstream
+operation-sent event only as an action acknowledgement; it does not infer
+call-versus-signal metadata for entity handlers.
+
+The inherited management client exposes `SignalEntity`, `GetEntity`,
+`QueryEntities`, and `CleanEntityStorage` unchanged. These are exercised against the Functions host's
+Azure Storage provider in the integration suite.
+
+Entities are validated on the Azure Storage provider only. They are not yet
+validated on the Durable Task Scheduler for Go. A local scheduler emulator run
+passed most of the entity integration tests, but it is not enough to claim
+support, and the emulator removes an entity record as soon as its state is
+reset, unlike Azure Storage.
 
 ## Sub-orchestrations
 
@@ -216,13 +298,16 @@ GOWORK=off func start
 `GOWORK=off` matters: a Go workspace at the repository root makes Core Tools'
 build resolve the sample against the root module and fail.
 
-## Known gaps
+## Known limitations
 
 - This module uses **durabletask-go v1.0.0-beta3** and requires Go 1.25 or later.
   Upstream's protobuf messages are now internal. Replay still uses its task
   executor, with a wire-level request envelope and inferred history event types.
-- **Entities** are not supported by this middleware yet, even though the upstream
-  SDK now supports them.
+- The Functions host entity protocol does not preserve upstream's
+  call-versus-signal `IsSignal` metadata, so `task.EntityContext.IsSignal` is
+  always `false`.
+- Positive entity reorder windows and disabling entity-operation rollback are
+  rejected because the pinned upstream executor cannot honor those settings.
 - **Extended sessions** are rejected by the host for non-.NET workers, so the
   worker does not implement session caching. It fails loudly rather than
   replaying a withheld history.

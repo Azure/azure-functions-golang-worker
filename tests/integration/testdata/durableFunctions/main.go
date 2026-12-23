@@ -50,6 +50,216 @@ func SayHello(_ context.Context, city string) (string, error) {
 	return fmt.Sprintf("Hello, %s!", city), nil
 }
 
+// Counter is a stateful entity used by the integration tests and sample.
+func Counter(ctx *task.EntityContext) (any, error) {
+	count := 0
+	if ctx.HasState() {
+		if err := ctx.GetState(&count); err != nil {
+			return nil, err
+		}
+	}
+
+	switch ctx.Operation {
+	case "add":
+		var increment int
+		if err := ctx.GetInput(&increment); err != nil {
+			return nil, err
+		}
+		count += increment
+		if err := ctx.SetState(count); err != nil {
+			return nil, err
+		}
+		return count, nil
+	case "get":
+		return count, nil
+	case "reset":
+		ctx.DeleteState()
+		return nil, nil
+	case "fail":
+		return nil, errors.New("intentional entity failure")
+	default:
+		return nil, fmt.Errorf("unknown counter operation %q", ctx.Operation)
+	}
+}
+
+// TallyState is the durable state of the reflected Tally entity.
+type TallyState struct {
+	Value int `json:"value"`
+}
+
+// Tally is a reflected entity object. Its exported methods are operations.
+type Tally struct {
+	task.EntityObjectBase[TallyState]
+}
+
+func (t *Tally) Add(n int) int {
+	t.State().Value += n
+	return t.State().Value
+}
+
+func (t *Tally) Get() int { return t.State().Value }
+
+// ReflectedEntity calls the mixed-case Tally entity with a differently cased
+// entity name and operation name. Entity names resolve case-insensitively, and
+// reflected entity objects match operation names case-insensitively.
+func ReflectedEntity(ctx *task.OrchestrationContext) (any, error) {
+	id := api.NewEntityID("tALLY", string(ctx.ID))
+	if err := ctx.CallEntity(id, "ADD", task.WithEntityInput(4)).Await(nil); err != nil {
+		return nil, err
+	}
+	var value int
+	if err := ctx.CallEntity(id, "get").Await(&value); err != nil {
+		return nil, err
+	}
+	return value, nil
+}
+
+// EntitySignals sends both immediate and scheduled signals, then takes a
+// critical section and calls the entity to verify durable state and replay.
+func EntitySignals(ctx *task.OrchestrationContext) (any, error) {
+	id := api.NewEntityID("counter", string(ctx.ID))
+	if err := ctx.SignalEntity(id, "add", task.WithSignalEntityInput(2)); err != nil {
+		return nil, err
+	}
+	due := ctx.CurrentTimeUtc.Add(2 * time.Second)
+	if err := ctx.SignalEntity(id, "add",
+		task.WithSignalEntityInput(3),
+		task.WithSignalEntityScheduledTime(due)); err != nil {
+		return nil, err
+	}
+	// Delivery of the scheduled signal is not instantaneous, so poll with
+	// durable calls and timers until both signals have been applied.
+	for attempt := 0; attempt < 30; attempt++ {
+		release, err := ctx.LockEntities(id)
+		if err != nil {
+			return nil, err
+		}
+		var count int
+		err = ctx.CallEntity(id, "get").Await(&count)
+		release()
+		if err != nil {
+			return nil, err
+		}
+		if count == 5 {
+			return count, nil
+		}
+		if err := ctx.CreateTimer(time.Second).Await(nil); err != nil {
+			return nil, err
+		}
+	}
+	return nil, fmt.Errorf("counter did not reach 5")
+}
+
+func EntityFailure(ctx *task.OrchestrationContext) (any, error) {
+	id := api.NewEntityID("counter", string(ctx.ID))
+	err := ctx.CallEntity(id, "fail").Await(nil)
+	if err == nil {
+		return "entity call unexpectedly succeeded", nil
+	}
+	return err.Error(), nil
+}
+
+// LockInput selects the counter entity and how LockHolder gives up its lock.
+type LockInput struct {
+	Key  string `json:"key"`
+	Mode string `json:"mode"`
+}
+
+// LockHolder takes a critical section on a counter, uses it, then fails
+// without releasing it, either by returning an error or by panicking.
+func LockHolder(ctx *task.OrchestrationContext) (any, error) {
+	var in LockInput
+	if err := ctx.GetInput(&in); err != nil {
+		return nil, err
+	}
+	id := api.NewEntityID("counter", in.Key)
+	if _, err := ctx.LockEntities(id); err != nil {
+		return nil, err
+	}
+	if err := ctx.CallEntity(id, "add", task.WithEntityInput(1)).Await(nil); err != nil {
+		return nil, err
+	}
+	if in.Mode == "panic" {
+		panic("abandoning the entity lock")
+	}
+	return nil, errors.New("abandoning the entity lock")
+}
+
+// LockReader locks a counter and reads it. It can only finish once any
+// earlier holder of the lock has released it.
+func LockReader(ctx *task.OrchestrationContext) (any, error) {
+	var in LockInput
+	if err := ctx.GetInput(&in); err != nil {
+		return nil, err
+	}
+	id := api.NewEntityID("counter", in.Key)
+	release, err := ctx.LockEntities(id)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	var count int
+	if err := ctx.CallEntity(id, "get").Await(&count); err != nil {
+		return nil, err
+	}
+	return count, nil
+}
+
+// MultiLockResult reports counter values read inside the two-entity critical
+// section and again after locking each entity on its own.
+type MultiLockResult struct {
+	A      int `json:"a"`
+	B      int `json:"b"`
+	AfterA int `json:"afterA"`
+	AfterB int `json:"afterB"`
+}
+
+// MultiEntityLock locks two counters in one call, with the entities given out
+// of order, updates both inside the critical section, then proves each can be
+// locked again on its own.
+func MultiEntityLock(ctx *task.OrchestrationContext) (any, error) {
+	a := api.NewEntityID("counter", string(ctx.ID)+"-a")
+	b := api.NewEntityID("counter", string(ctx.ID)+"-b")
+	var result MultiLockResult
+
+	release, err := ctx.LockEntities(b, a)
+	if err != nil {
+		return nil, err
+	}
+	steps := []struct {
+		call func() task.Task
+		out  any
+	}{
+		{func() task.Task { return ctx.CallEntity(a, "add", task.WithEntityInput(2)) }, nil},
+		{func() task.Task { return ctx.CallEntity(b, "add", task.WithEntityInput(3)) }, nil},
+		{func() task.Task { return ctx.CallEntity(a, "get") }, &result.A},
+		{func() task.Task { return ctx.CallEntity(b, "get") }, &result.B},
+	}
+	for _, step := range steps {
+		if err := step.call().Await(step.out); err != nil {
+			release()
+			return nil, err
+		}
+	}
+	release()
+
+	for _, locked := range []struct {
+		id  api.EntityID
+		out *int
+	}{{a, &result.AfterA}, {b, &result.AfterB}} {
+		releaseOne, err := ctx.LockEntities(locked.id)
+		if err != nil {
+			return nil, err
+		}
+		err = ctx.CallEntity(locked.id, "get").Await(locked.out)
+		releaseOne()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
 // Expense is the ProcessExpense input.
 type Expense struct {
 	ID         string  `json:"id"`
@@ -158,6 +368,218 @@ func StartHelloCities(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"id": string(id)})
 }
 
+func StartEntitySignals(w http.ResponseWriter, r *http.Request) {
+	startOrchestration(w, r, "EntitySignals")
+}
+
+func StartEntityFailure(w http.ResponseWriter, r *http.Request) {
+	startOrchestration(w, r, "EntityFailure")
+}
+
+func StartReflectedEntity(w http.ResponseWriter, r *http.Request) {
+	startOrchestration(w, r, "ReflectedEntity")
+}
+
+func StartMultiEntityLock(w http.ResponseWriter, r *http.Request) {
+	startOrchestration(w, r, "MultiEntityLock")
+}
+
+func StartLockHolder(w http.ResponseWriter, r *http.Request) {
+	startLockOrchestration(w, r, "LockHolder")
+}
+
+func StartLockReader(w http.ResponseWriter, r *http.Request) {
+	startLockOrchestration(w, r, "LockReader")
+}
+
+// startLockOrchestration starts a lock orchestration for the counter named in
+// the request body, so separate instances can contend for the same entity.
+func startLockOrchestration(w http.ResponseWriter, r *http.Request, name string) {
+	client, ok := durabletask.ClientFromContext(r.Context())
+	if !ok {
+		http.Error(w, "durable client unavailable", http.StatusInternalServerError)
+		return
+	}
+	var in LockInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Key == "" {
+		http.Error(w, "a JSON body with a counter key is required", http.StatusBadRequest)
+		return
+	}
+	id, err := client.ScheduleNewOrchestration(r.Context(), name, api.WithInput(in))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(map[string]string{"id": string(id)})
+}
+
+// EntityCleanup empties an entity, then verifies CleanEntityStorage removes it.
+// GetEntity hides stateless records, so existence is checked with QueryEntities
+// including transient entities. Cleanup is hub-wide, so success is judged by
+// this entity, not a global count.
+func EntityCleanup(w http.ResponseWriter, r *http.Request) {
+	client, ok := durabletask.ClientFromContext(r.Context())
+	if !ok {
+		http.Error(w, "durable client unavailable", http.StatusInternalServerError)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+
+	id := api.NewEntityID("counter", fmt.Sprintf("cleanup-%d", time.Now().UnixNano()))
+	fail := func(status int, step string, err error) {
+		http.Error(w, step+": "+err.Error(), status)
+	}
+	// record returns the entity's record, empty or not, or nil when it is gone.
+	record := func() (*api.EntityMetadata, error) {
+		query := api.EntityQuery{InstanceIDStartsWith: id.String(), IncludeTransient: true}
+		for {
+			results, err := client.QueryEntities(ctx, query)
+			if err != nil {
+				return nil, err
+			}
+			for _, entity := range results.Entities {
+				if entity.InstanceID == id {
+					return entity, nil
+				}
+			}
+			if results.ContinuationToken == "" {
+				return nil, nil
+			}
+			query.ContinuationToken = results.ContinuationToken
+		}
+	}
+	// waitFor polls the record until done reports true, optionally cleaning
+	// storage on each attempt.
+	waitFor := func(step string, done func(*api.EntityMetadata) bool, clean bool) bool {
+		for {
+			if clean {
+				if _, err := client.CleanEntityStorage(ctx); err != nil {
+					fail(http.StatusInternalServerError, "clean entity storage", err)
+					return false
+				}
+			}
+			metadata, err := record()
+			if err != nil {
+				fail(http.StatusInternalServerError, "query entities", err)
+				return false
+			}
+			if done(metadata) {
+				return true
+			}
+			select {
+			case <-ctx.Done():
+				fail(http.StatusGatewayTimeout, step, ctx.Err())
+				return false
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+	}
+
+	if err := client.SignalEntity(ctx, id, "add", api.WithSignalInput(1)); err != nil {
+		fail(http.StatusInternalServerError, "signal add", err)
+		return
+	}
+	if !waitFor("waiting for entity state", func(m *api.EntityMetadata) bool { return m != nil && m.HasState }, false) {
+		return
+	}
+	if err := client.SignalEntity(ctx, id, "reset"); err != nil {
+		fail(http.StatusInternalServerError, "signal reset", err)
+		return
+	}
+	// The reset leaves an empty record behind. It must exist before cleanup,
+	// otherwise a no-op cleanup would look like success.
+	if !waitFor("waiting for empty entity record", func(m *api.EntityMetadata) bool { return m != nil && !m.HasState }, false) {
+		return
+	}
+	if !waitFor("waiting for entity cleanup", func(m *api.EntityMetadata) bool { return m == nil }, true) {
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{"entity": id.String(), "status": "removed"})
+}
+func EntityManagement(w http.ResponseWriter, r *http.Request) {
+	client, ok := durabletask.ClientFromContext(r.Context())
+	if !ok {
+		http.Error(w, "durable client unavailable", http.StatusInternalServerError)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	id := api.NewEntityID("counter", fmt.Sprintf("management-%d", time.Now().UnixNano()))
+	if err := client.SignalEntity(ctx, id, "add", api.WithSignalInput(7)); err != nil {
+		http.Error(w, "signal entity: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	var state int
+	for {
+		metadata, err := client.GetEntity(ctx, id)
+		if err != nil {
+			http.Error(w, "get entity: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if metadata != nil && metadata.HasState {
+			if err := metadata.ReadState(&state); err != nil {
+				http.Error(w, "read entity state: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+			if state == 7 {
+				break
+			}
+		}
+		select {
+		case <-ctx.Done():
+			http.Error(w, "timed out waiting for entity signal", http.StatusGatewayTimeout)
+			return
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+
+	results, err := client.QueryEntities(ctx, api.EntityQuery{
+		InstanceIDStartsWith: id.String(),
+		PageSize:             10,
+	})
+	if err != nil {
+		http.Error(w, "query entities: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	for _, metadata := range results.Entities {
+		if metadata.InstanceID == id {
+			var queriedState int
+			if err := metadata.ReadState(&queriedState); err != nil {
+				http.Error(w, "read queried entity state: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+			if queriedState == 7 {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]int{"state": state, "queryState": queriedState})
+				return
+			}
+		}
+	}
+	http.Error(w, "entity query did not return the signaled entity state", http.StatusInternalServerError)
+}
+
+func startOrchestration(w http.ResponseWriter, r *http.Request, name string) {
+	client, ok := durabletask.ClientFromContext(r.Context())
+	if !ok {
+		http.Error(w, "durable client unavailable", http.StatusInternalServerError)
+		return
+	}
+	id, err := client.ScheduleNewOrchestration(r.Context(), name)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(map[string]string{"id": string(id)})
+}
+
 // SubmitExpense returns the canonical check-status reply.
 func SubmitExpense(w http.ResponseWriter, r *http.Request) {
 	client, ok := durabletask.ClientFromContext(r.Context())
@@ -239,12 +661,20 @@ func main() {
 
 	durable.Orchestrator("HelloCities", HelloCities)
 	durable.Orchestrator("ProcessExpense", ProcessExpense)
-
+	durable.Orchestrator("EntitySignals", EntitySignals)
+	durable.Orchestrator("EntityFailure", EntityFailure)
+	durable.Orchestrator("ReflectedEntity", ReflectedEntity)
+	durable.Orchestrator("LockHolder", LockHolder)
+	durable.Orchestrator("LockReader", LockReader)
+	durable.Orchestrator("MultiEntityLock", MultiEntityLock)
 	durable.Activity("SayHello", SayHello)
 	durable.Activity("ValidateReceipt", ValidateReceipt)
 	durable.Activity("CheckPolicy", CheckPolicy)
 	durable.Activity("CheckBudget", CheckBudget)
 	durable.Activity("RecordDecision", RecordDecision)
+	durable.Entity("counter", Counter)
+	durable.EntityFactory("Tally", task.NewEntityObjectFactory[TallyState, *Tally](
+		func(task.EntityFactoryContext) (*Tally, error) { return &Tally{}, nil }))
 
 	configureLifecycleProbe(app, durable)
 	if !configureOrderingProbe(app, durable) {
@@ -253,6 +683,30 @@ func main() {
 
 	app.HTTP("StartHelloCities", StartHelloCities,
 		sdk.WithMethods("post"), sdk.WithRoute("hello"), sdk.WithAuth("anonymous"),
+		durabletask.ClientInput())
+	app.HTTP("StartEntitySignals", StartEntitySignals,
+		sdk.WithMethods("post"), sdk.WithRoute("entities"), sdk.WithAuth("anonymous"),
+		durabletask.ClientInput())
+	app.HTTP("StartEntityFailure", StartEntityFailure,
+		sdk.WithMethods("post"), sdk.WithRoute("entity-failure"), sdk.WithAuth("anonymous"),
+		durabletask.ClientInput())
+	app.HTTP("StartReflectedEntity", StartReflectedEntity,
+		sdk.WithMethods("post"), sdk.WithRoute("reflected-entity"), sdk.WithAuth("anonymous"),
+		durabletask.ClientInput())
+	app.HTTP("StartMultiEntityLock", StartMultiEntityLock,
+		sdk.WithMethods("post"), sdk.WithRoute("entity-multi-lock"), sdk.WithAuth("anonymous"),
+		durabletask.ClientInput())
+	app.HTTP("StartLockHolder", StartLockHolder,
+		sdk.WithMethods("post"), sdk.WithRoute("entity-lock-holder"), sdk.WithAuth("anonymous"),
+		durabletask.ClientInput())
+	app.HTTP("StartLockReader", StartLockReader,
+		sdk.WithMethods("post"), sdk.WithRoute("entity-lock-reader"), sdk.WithAuth("anonymous"),
+		durabletask.ClientInput())
+	app.HTTP("EntityCleanup", EntityCleanup,
+		sdk.WithMethods("post"), sdk.WithRoute("entity-cleanup"), sdk.WithAuth("anonymous"),
+		durabletask.ClientInput())
+	app.HTTP("EntityManagement", EntityManagement,
+		sdk.WithMethods("post"), sdk.WithRoute("entity-management"), sdk.WithAuth("anonymous"),
 		durabletask.ClientInput())
 	app.HTTP("SubmitExpense", SubmitExpense,
 		sdk.WithMethods("post"), sdk.WithRoute("expenses"), sdk.WithAuth("anonymous"),
