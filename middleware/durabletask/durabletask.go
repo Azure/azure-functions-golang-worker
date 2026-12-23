@@ -50,6 +50,11 @@ type Durable struct {
 	bindingClients     map[string]*Client
 	largePayloads      *api.LargePayloadOptions
 	payloadsConfigured bool
+	// payloadReadOnly resolves references without offloading new payloads.
+	payloadReadOnly bool
+	payloadLimits   LargePayloadLimits
+	// payloads holds the worker-wide payload state, built by [Middleware].
+	payloads *payloadPolicy
 }
 
 // Option configures a [Durable] at construction time.
@@ -105,6 +110,7 @@ func Middleware(opts ...Option) *Durable {
 	}
 	if !d.payloadsConfigured && d.client != nil {
 		d.largePayloads = d.client.largePayloads
+		d.payloadReadOnly = d.client.payloadReadOnly
 	}
 	if d.client != nil && d.payloadsConfigured && d.client.connection == nil && d.largePayloads != nil {
 		panic("durabletask: WithLargePayloads requires a Client created by NewClient or Dial")
@@ -113,12 +119,18 @@ func Middleware(opts ...Option) *Durable {
 		// A separate view preserves caller ownership and configuration without
 		// mutating a client potentially shared with another middleware.
 		view := *d.client
-		view.configurePayloads(d.largePayloads)
+		view.configurePayloads(d.largePayloads, d.payloadReadOnly)
 		d.client = &view
 	}
+	policy, err := newPayloadPolicy(d.largePayloads, d.payloadReadOnly, d.payloadLimits)
+	if err != nil {
+		panic(fmt.Sprintf("durabletask: configure large payload limits: %v", err))
+	}
+	d.payloads = policy
 	d.runner.largePayloads = d.largePayloads
+	d.runner.payloads = d.payloads
 	if d.client == nil {
-		d.client = defaultClientFromEnv(WithClientLargePayloads(d.largePayloads))
+		d.client = defaultClientFromEnv(clientPayloadOption(d.largePayloads, d.payloadReadOnly))
 		d.ownsClient = d.client != nil
 	}
 	return d
@@ -246,6 +258,8 @@ func (d *Durable) provideEntity(name string) *Durable {
 			if mc, ok := sdk.MiddlewareContextFrom(ctx); ok {
 				encoded = mc.InputString()
 			}
+			ctx, finish := d.payloads.begin(ctx)
+			defer finish()
 			return runEntityBatch(ctx, d.registry, encoded, d.largePayloads)
 		},
 		Trigger: entityTriggerBinding{},
@@ -278,6 +292,8 @@ func (d *Durable) activityInputDecoder(fn any) func(context.Context, []byte) (an
 		// Read the options at call time so WithLargePayloads works regardless
 		// of its position relative to WithActivity.
 		payloads := d.largePayloads
+		ctx, finish := d.payloads.begin(ctx)
+		defer finish()
 		if mc, ok := sdk.MiddlewareContextFrom(ctx); ok {
 			raw = []byte(mc.InputString())
 		}
@@ -312,6 +328,10 @@ func (d *Durable) activityInputDecoder(fn any) func(context.Context, []byte) (an
 		// element marshalers, so the stored value is measured from the same
 		// form instead of from json.Marshal(output).
 		kind, sent := workerOutput(output)
+		if kind == outputNone {
+			// The worker sends no value for nil, so there is nothing to store.
+			return output, nil
+		}
 		serialized, err := json.Marshal(sent)
 		if err != nil {
 			return nil, fmt.Errorf("durabletask: serialize activity output: %w", err)
@@ -321,7 +341,7 @@ func (d *Durable) activityInputDecoder(fn any) func(context.Context, []byte) (an
 		if !utf8.Valid(serialized) || (kind == outputText && !utf8.ValidString(sent.(string))) {
 			return nil, errors.New("durabletask: serialize activity output: value is not valid UTF-8")
 		}
-		externalized, err := transformPayload(ctx, payloads, string(serialized), true)
+		externalized, err := offloadPayload(ctx, payloads, string(serialized))
 		if err != nil {
 			return nil, fmt.Errorf("durabletask: offload activity output: %w", err)
 		}
@@ -451,7 +471,7 @@ func (d *Durable) cachedClient(rpcBaseURL, httpBaseURL, queryParams string) *Cli
 	if c, ok := d.bindingClients[target]; ok {
 		return c
 	}
-	c, err := Dial(target, WithClientLargePayloads(d.largePayloads))
+	c, err := Dial(target, clientPayloadOption(d.largePayloads, d.payloadReadOnly))
 	if err != nil {
 		return nil
 	}

@@ -135,13 +135,45 @@ orchestration turn, or when reading one fails before an entity batch runs, the
 worker asks the host to abort and deliver the work again. Permanent errors still
 fail, including payloads over the cap, invalid or missing references and
 integrity failures. A custom store should return the `api.ErrLargePayload*`
-errors for failures that retrying cannot fix, because any other error is retried.
+errors for failures that retrying cannot fix. A throttling (429), timeout, server
+(5xx) or network error is temporary. Authentication, authorization (401 and 403),
+missing container or blob and invalid credential errors are lasting
+configuration problems, so they fail the instance rather than being redelivered
+forever. Each storage error is logged with its `class`, `temporary` or
+`permanent`. Any other error, including a deadline expiry, is treated as temporary.
 Writing the results of an entity batch cannot be retried, since that would run the
 entity code again, so a failure there fails the invocation.
 
 Callers of the host's `raiseEvent` webhook must not send an object with the
 reserved `$durabletaskPayload` key. A malformed envelope fails the orchestration
 that receives the event.
+
+### Limits
+
+Every orchestration turn, entity batch and activity call has a storage budget,
+set with `WithLargePayloadLimits`. `TurnTimeout` (default 2 minutes, keep it
+below the host function timeout) bounds all blob I/O of the invocation, and no
+read starts after it expires. `MaxTurnBytes` (default 64 MiB, at least
+`MaxPayloadBytes`) caps the bytes hydrated in one invocation, and exceeding it
+fails the invocation with `api.ErrLargePayloadTooLarge`. `MaxWorkerBytes`
+(default 256 MiB) caps the bytes held across concurrent invocations. A read
+waits for capacity until the turn deadline. Then an orchestration turn or entity
+batch is delivered again, and an activity call fails with the timeout.
+A read reserves the payload size, or `MaxPayloadBytes` for tokens with no known
+size. Orchestration replay does not hydrate the inputs of past scheduled
+activities and sub-orchestrations, because replay matches them by name and
+version only. A history containing a rewind hydrates everything. Management
+clients are outside these limits.
+
+### Rolling out
+
+`WithLargePayloadReads(options)` resolves existing references but never writes
+new ones. Payloads stay inline, and reserved envelopes are still rejected.
+`WithClientLargePayloadReads` does the same for a client. To turn offloading on,
+first deploy every worker and client with `WithLargePayloadReads`, then switch
+to `WithLargePayloads`. To turn writes off safely, switch back to
+`WithLargePayloadReads` and keep it until no history references a blob. Removing
+the options while references exist makes those instances fail.
 
 ## Requirements
 

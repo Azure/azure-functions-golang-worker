@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -912,6 +914,16 @@ func TestStorageFailureClassification(t *testing.T) {
 	}{
 		{transient, true},
 		{fmt.Errorf("download: %w", transient), true},
+		{context.DeadlineExceeded, true},
+		{&net.DNSError{Err: "no such host", IsTemporary: true}, true},
+		{&azcore.ResponseError{StatusCode: http.StatusRequestTimeout}, true},
+		{&azcore.ResponseError{StatusCode: http.StatusTooManyRequests}, true},
+		{&azcore.ResponseError{StatusCode: http.StatusInternalServerError}, true},
+		{&azcore.ResponseError{StatusCode: http.StatusServiceUnavailable}, true},
+		{&azcore.ResponseError{StatusCode: http.StatusUnauthorized}, false},
+		{&azcore.ResponseError{StatusCode: http.StatusForbidden}, false},
+		{&azcore.ResponseError{StatusCode: http.StatusNotFound}, false},
+		{nonRetriableError{}, false},
 		{api.ErrLargePayloadTooLarge, false},
 		{api.ErrLargePayloadReference, false},
 		{api.ErrLargePayloadIntegrity, false},
@@ -919,7 +931,7 @@ func TestStorageFailureClassification(t *testing.T) {
 		{context.Canceled, false},
 		{fmt.Errorf("wrapped: %w", api.ErrLargePayloadReference), false},
 	} {
-		wrapped := fmt.Errorf("field: %w", storageFailure(test.err))
+		wrapped := fmt.Errorf("field: %w", storageFailure(t.Context(), test.err))
 		if got := isRetryablePayloadError(wrapped); got != test.retryable {
 			t.Errorf("%v: retryable=%t want %t", test.err, got, test.retryable)
 		}
@@ -928,6 +940,11 @@ func TestStorageFailureClassification(t *testing.T) {
 		}
 	}
 }
+
+type nonRetriableError struct{}
+
+func (nonRetriableError) Error() string { return "invalid credential" }
+func (nonRetriableError) NonRetriable() {}
 
 func decodedResponseFlag(t *testing.T, encoded, message string, field protoreflect.Name) bool {
 	t.Helper()

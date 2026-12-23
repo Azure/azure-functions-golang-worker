@@ -41,11 +41,14 @@ const fieldRequiresHistory = 7
 type orchestrationRunner struct {
 	registry      *task.TaskRegistry
 	largePayloads *api.LargePayloadOptions
+	payloads      *payloadPolicy
 }
 
 // loadAndRun decodes encodedRequest (a base64 OrchestratorRequest), replays
 // the orchestrator, and returns the base64-encoded OrchestratorResponse.
 func (r *orchestrationRunner) loadAndRun(ctx context.Context, encodedRequest string) (string, error) {
+	ctx, finish := r.payloads.begin(ctx)
+	defer finish()
 	reqBytes, err := base64.StdEncoding.DecodeString(encodedRequest)
 	if err != nil {
 		return "", fmt.Errorf("durabletask: decode base64 request: %w", err)
@@ -75,7 +78,7 @@ func (r *orchestrationRunner) loadAndRun(ctx context.Context, encodedRequest str
 
 	assignSubOrchestrationIDs(instanceID, results)
 	if results != nil && results.Response != nil {
-		if err := transformPayloadMessage(ctx, r.largePayloads, results.Response.ProtoReflect(), true); err != nil {
+		if err := offloadPayloadMessage(ctx, r.largePayloads, results.Response.ProtoReflect()); err != nil {
 			if isRetryablePayloadError(err) {
 				return retryOrchestratorTurn(instanceID), nil
 			}
@@ -316,7 +319,7 @@ func executeOrchestrator[E, EP, ES any, PE interface {
 	if err != nil {
 		return nil, fmt.Errorf("normalize Functions entity history: %w", err)
 	}
-	if err := transformPayloadMessages(ctx, payloads, append(reflectedEvents(past), reflectedEvents(next)...), false); err != nil {
+	if err := hydrateHistory(ctx, payloads, reflectedEvents(past), reflectedEvents(next)); err != nil {
 		return nil, err
 	}
 

@@ -25,6 +25,22 @@ func WithLargePayloads(options *api.LargePayloadOptions) Option {
 	return func(d *Durable) {
 		d.largePayloads = mustNormalizeLargePayloads(options)
 		d.payloadsConfigured = true
+		d.payloadReadOnly = false
+	}
+}
+
+// WithLargePayloadReads enables only the reading half of payload offloading.
+// Existing references are resolved for execution and management clients, but
+// new payloads are sent inline, so a value above the threshold or the cap is
+// no longer offloaded or rejected for size. Reserved Functions envelopes are
+// still rejected in application data. Use it to deploy readers before enabling
+// writes with WithLargePayloads, and to turn writes off without orphaning
+// references that are still in history. The last of the two options wins.
+func WithLargePayloadReads(options *api.LargePayloadOptions) Option {
+	return func(d *Durable) {
+		d.largePayloads = mustNormalizeLargePayloads(options)
+		d.payloadsConfigured = true
+		d.payloadReadOnly = d.largePayloads != nil
 	}
 }
 
@@ -44,25 +60,12 @@ type payloadReference struct {
 
 // retryablePayloadError marks a payload store or resolver failure that a later
 // attempt can recover from, so the runners ask the host to retry the work item
-// instead of failing the instance. Everything else is permanent: malformed or
-// oversized payloads, references that cannot resolve, integrity failures,
-// unsupported references and cancellation.
+// instead of failing the instance. [storageFailure] decides which errors are
+// retryable.
 type retryablePayloadError struct{ err error }
 
 func (e retryablePayloadError) Error() string { return e.err.Error() }
 func (e retryablePayloadError) Unwrap() error { return e.err }
-
-func storageFailure(err error) error {
-	for _, permanent := range []error{
-		api.ErrLargePayloadTooLarge, api.ErrLargePayloadReference, api.ErrLargePayloadIntegrity,
-		api.ErrFeatureNotSupported, context.Canceled,
-	} {
-		if errors.Is(err, permanent) {
-			return err
-		}
-	}
-	return retryablePayloadError{err}
-}
 
 func isRetryablePayloadError(err error) bool {
 	var retryable retryablePayloadError
@@ -96,8 +99,10 @@ func transformPayload(ctx context.Context, options *api.LargePayloadOptions, val
 			return "", err
 		}
 	}
+	ctx, cancel := storageContext(ctx)
+	defer cancel()
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return "", storageFailure(ctx, err)
 	}
 	if store != nil && store.IsLargePayloadToken(value) {
 		if validator, ok := store.(api.LargePayloadTokenValidator); ok {
@@ -108,9 +113,11 @@ func transformPayload(ctx context.Context, options *api.LargePayloadOptions, val
 		if externalize {
 			return value, nil
 		}
-		raw, err := store.ResolveToken(ctx, value)
+		raw, err := fetch(ctx, options.MaxPayloadBytes, func(ctx context.Context) ([]byte, error) {
+			return store.ResolveToken(ctx, value)
+		})
 		if err != nil {
-			return "", fmt.Errorf("resolve large payload token: %w", storageFailure(err))
+			return "", fmt.Errorf("resolve large payload token: %w", storageFailure(ctx, err))
 		}
 		if len(raw) > options.MaxPayloadBytes {
 			return "", api.ErrLargePayloadTooLarge
@@ -138,9 +145,11 @@ func transformPayload(ctx context.Context, options *api.LargePayloadOptions, val
 		if externalize {
 			return value, nil
 		}
-		raw, err := options.Resolver.Resolve(ctx, ref.Location)
+		raw, err := fetch(ctx, ref.Size, func(ctx context.Context) ([]byte, error) {
+			return options.Resolver.Resolve(ctx, ref.Location)
+		})
 		if err != nil {
-			return "", fmt.Errorf("resolve large payload: %w", storageFailure(err))
+			return "", fmt.Errorf("resolve large payload: %w", storageFailure(ctx, err))
 		}
 		actual := sha256.Sum256(raw)
 		if len(raw) != ref.Size || subtle.ConstantTimeCompare(actual[:], expected) != 1 {
@@ -162,7 +171,7 @@ func transformPayload(ctx context.Context, options *api.LargePayloadOptions, val
 	if store != nil {
 		token, err := store.StoreToken(ctx, []byte(value))
 		if err != nil {
-			return "", fmt.Errorf("store large payload token: %w", storageFailure(err))
+			return "", fmt.Errorf("store large payload token: %w", storageFailure(ctx, err))
 		}
 		if strings.TrimSpace(token) == "" {
 			return "", fmt.Errorf("large payload store returned an empty token")
@@ -171,7 +180,7 @@ func transformPayload(ctx context.Context, options *api.LargePayloadOptions, val
 	}
 	location, err := options.Store.Store(ctx, []byte(value))
 	if err != nil {
-		return "", fmt.Errorf("store large payload: %w", storageFailure(err))
+		return "", fmt.Errorf("store large payload: %w", storageFailure(ctx, err))
 	}
 	if strings.TrimSpace(location) == "" {
 		return "", fmt.Errorf("large payload store returned an empty location")
@@ -245,6 +254,76 @@ func transformPayloadMessages(ctx context.Context, options *api.LargePayloadOpti
 			return err
 		}
 	}
+	return transformFields(ctx, options, fields, externalize)
+}
+
+// validatePayloadMessage rejects outgoing payloads that could not be read back,
+// without changing them.
+func validatePayloadMessage(message protoreflect.Message) error {
+	return rewritePayloadFields(message, func(value string) (string, error) {
+		return value, validateOutgoingPayload(value)
+	})
+}
+
+// offloadPayloadMessage prepares an outgoing message. Without write access it
+// only rejects what could not be read back, because new payloads stay inline.
+func offloadPayloadMessage(ctx context.Context, options *api.LargePayloadOptions, message protoreflect.Message) error {
+	if readOnlyPayloads(ctx) {
+		return validatePayloadMessage(message)
+	}
+	return transformPayloadMessage(ctx, options, message, true)
+}
+
+// offloadPayload is the scalar counterpart of [offloadPayloadMessage].
+func offloadPayload(ctx context.Context, options *api.LargePayloadOptions, value string) (string, error) {
+	if readOnlyPayloads(ctx) {
+		return value, validateOutgoingPayload(value)
+	}
+	return transformPayload(ctx, options, value, true)
+}
+
+// replayOnlyPayloads are history payloads that replay never reads. Upstream
+// matches scheduled work to the orchestrator's calls by name and version only.
+var replayOnlyPayloads = map[protoreflect.Name]bool{
+	"TaskScheduledEvent":                   true,
+	"SubOrchestrationInstanceCreatedEvent": true,
+}
+
+// hydrateHistory resolves the payloads that replaying past and new events
+// consumes. The input of past scheduling events stays unresolved, unless a
+// rewind is requested, because upstream then copies past events into new
+// history, where an unresolved reference would be written back as data.
+func hydrateHistory(ctx context.Context, options *api.LargePayloadOptions, past, next []protoreflect.Message) error {
+	rewind := false
+	for _, event := range next {
+		rewind = rewind || eventFieldName(event) == "executionRewound"
+	}
+	var fields []payloadField
+	for _, event := range past {
+		var err error
+		if fields, err = collectPayloadFields(fields, event); err != nil {
+			return err
+		}
+	}
+	if options != nil && !rewind {
+		kept := fields[:0]
+		for _, field := range fields {
+			if !replayOnlyPayloads[field.message.Descriptor().Name()] {
+				kept = append(kept, field)
+			}
+		}
+		fields = kept
+	}
+	for _, event := range next {
+		var err error
+		if fields, err = collectPayloadFields(fields, event); err != nil {
+			return err
+		}
+	}
+	return transformFields(ctx, options, fields, false)
+}
+
+func transformFields(ctx context.Context, options *api.LargePayloadOptions, fields []payloadField, externalize bool) error {
 	var store api.LargePayloadTokenStore
 	if options != nil {
 		store = options.TokenStore
@@ -273,7 +352,16 @@ func transformPayloadMessages(ctx context.Context, options *api.LargePayloadOpti
 	} else {
 		var workers sync.WaitGroup
 		slots := make(chan struct{}, maxConcurrentPayloadOperations)
+	schedule:
 		for i := range fields {
+			// An expired turn deadline stops new reads, and the unstarted
+			// fields report why.
+			if err := stopScheduling(ctx); err != nil {
+				for j := i; j < len(fields); j++ {
+					errs[j] = storageFailure(ctx, err)
+				}
+				break schedule
+			}
 			slots <- struct{}{}
 			workers.Go(func() {
 				defer func() { <-slots }()

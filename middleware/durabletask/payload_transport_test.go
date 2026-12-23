@@ -67,7 +67,7 @@ func TestFunctionsCustomPayloadTokens(t *testing.T) {
 		underlying := &payloadTestStream{received: result}
 		stream := functionsPayloadStream{
 			ClientStream: underlying,
-			tokenStore:   store,
+			connection:   functionsPayloadConnection{tokenStore: store},
 		}
 		request := newProto(t, "CreateInstanceRequest")
 		setStringWrapper(request.ProtoReflect(), "input", customPayloadURL)
@@ -174,6 +174,8 @@ type payloadTestStream struct {
 	sent     proto.Message
 	received proto.Message
 }
+
+func (s *payloadTestStream) Context() context.Context { return context.Background() }
 
 func (s *payloadTestStream) SendMsg(message any) error {
 	s.sent = message.(proto.Message)

@@ -378,3 +378,24 @@ func TestDurableBlobOffloadingDisabledControl(t *testing.T) {
 		}
 	})
 }
+
+// TestDurableBlobOffloadingReadOnly runs the fixture with WithLargePayloadReads,
+// the first step of a rollout. Large payloads stay inline and nothing is stored.
+func TestDurableBlobOffloadingReadOnly(t *testing.T) {
+	skipForDeployedApp(t)
+	storage, payloadSetting, payloadValue := blobPayloadTarget()
+	env := blobHostEnvironment(storage, payloadSetting, payloadValue)
+	env["DURABLE_TEST_BLOB_READ_ONLY"] = "1"
+	host, _ := startDurableHost(t, env)
+	app := &durableApp{t: t, baseURL: host.URL()}
+
+	body, want := jsonStringOfSize(t, 2*blobThresholdBytes, false)
+	status := app.waitForCompletion(app.scheduleRaw("/api/blob-offloading/echo", body))
+	var got string
+	if err := json.Unmarshal(status.Output, &got); err != nil || got != want {
+		t.Fatalf("string did not round-trip (err %v)", err)
+	}
+	if stats := app.blobTokenStats(); stats.TokenCount != 0 {
+		t.Fatalf("read-only worker stored %d payloads", stats.TokenCount)
+	}
+}

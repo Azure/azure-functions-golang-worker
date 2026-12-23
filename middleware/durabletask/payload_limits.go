@@ -1,0 +1,224 @@
+package durabletask
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/microsoft/durabletask-go/api"
+	"golang.org/x/sync/semaphore"
+)
+
+const (
+	defaultPayloadTurnTimeout = 2 * time.Minute
+	defaultPayloadTurnBytes   = 64 << 20
+	defaultPayloadWorkerBytes = 256 << 20
+)
+
+// LargePayloadLimits bounds the storage work of one Functions invocation. It
+// applies only when large payloads are configured, and a zero field selects
+// its default.
+type LargePayloadLimits struct {
+	// TurnTimeout is the storage I/O deadline of one orchestration turn, entity
+	// batch or activity. Keep it below the Functions host timeout. When it
+	// expires no further reads start and a temporary failure asks the host to
+	// deliver the work again. The default is two minutes.
+	TurnTimeout time.Duration
+	// MaxTurnBytes caps the decoded bytes one invocation may hydrate. Exceeding
+	// it fails the work permanently. It must be at least MaxPayloadBytes. The
+	// default is 64 MiB, or MaxPayloadBytes if that is larger.
+	MaxTurnBytes int64
+	// MaxWorkerBytes caps the decoded bytes held by all concurrent invocations
+	// of this worker. Invocations wait for capacity until their turn deadline.
+	// It must be at least MaxTurnBytes. The default is 256 MiB, or MaxTurnBytes
+	// if that is larger.
+	MaxWorkerBytes int64
+}
+
+// WithLargePayloadLimits overrides the default limits of the payload
+// hydration done during execution. Management clients are not limited.
+func WithLargePayloadLimits(limits LargePayloadLimits) Option {
+	return func(d *Durable) { d.payloadLimits = limits }
+}
+
+// payloadPolicy is the worker-wide payload state shared by every invocation.
+type payloadPolicy struct {
+	readOnly     bool
+	timeout      time.Duration
+	maxTurnBytes int64
+	worker       *semaphore.Weighted
+}
+
+func newPayloadPolicy(options *api.LargePayloadOptions, readOnly bool, limits LargePayloadLimits) (*payloadPolicy, error) {
+	if options == nil {
+		return nil, nil
+	}
+	if limits.TurnTimeout < 0 || limits.MaxTurnBytes < 0 || limits.MaxWorkerBytes < 0 {
+		return nil, errors.New("large payload limits must not be negative")
+	}
+	policy := &payloadPolicy{readOnly: readOnly, timeout: limits.TurnTimeout, maxTurnBytes: limits.MaxTurnBytes}
+	if policy.timeout == 0 {
+		policy.timeout = defaultPayloadTurnTimeout
+	}
+	maxPayload := int64(options.MaxPayloadBytes)
+	if policy.maxTurnBytes == 0 {
+		policy.maxTurnBytes = max(defaultPayloadTurnBytes, maxPayload)
+	}
+	if policy.maxTurnBytes < maxPayload {
+		return nil, fmt.Errorf("MaxTurnBytes %d is below MaxPayloadBytes %d", policy.maxTurnBytes, maxPayload)
+	}
+	workerBytes := limits.MaxWorkerBytes
+	if workerBytes == 0 {
+		workerBytes = max(defaultPayloadWorkerBytes, policy.maxTurnBytes)
+	}
+	if workerBytes < policy.maxTurnBytes {
+		return nil, fmt.Errorf("MaxWorkerBytes %d is below MaxTurnBytes %d", workerBytes, policy.maxTurnBytes)
+	}
+	policy.worker = semaphore.NewWeighted(workerBytes)
+	return policy, nil
+}
+
+// payloadTurn is the state of one invocation, carried in its context. Absent
+// state, as in management clients and unit tests, means no limits and writes.
+type payloadTurn struct {
+	policy   *payloadPolicy
+	deadline time.Time
+
+	mu   sync.Mutex
+	held int64
+}
+
+type payloadTurnKey struct{}
+
+// begin starts an invocation and returns the function that releases the bytes
+// it hydrated. A nil policy leaves the context unchanged.
+func (p *payloadPolicy) begin(ctx context.Context) (context.Context, func()) {
+	if p == nil {
+		return ctx, func() {}
+	}
+	turn := &payloadTurn{policy: p, deadline: time.Now().Add(p.timeout)}
+	return context.WithValue(ctx, payloadTurnKey{}, turn), turn.finish
+}
+
+func turnFrom(ctx context.Context) *payloadTurn {
+	turn, _ := ctx.Value(payloadTurnKey{}).(*payloadTurn)
+	return turn
+}
+
+func (t *payloadTurn) finish() {
+	t.mu.Lock()
+	held := t.held
+	t.held = 0
+	t.mu.Unlock()
+	t.policy.worker.Release(held)
+}
+
+// storageContext applies the turn's storage deadline to store and resolver
+// calls without cancelling the invocation itself.
+func storageContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if turn := turnFrom(ctx); turn != nil {
+		return context.WithDeadline(ctx, turn.deadline)
+	}
+	return ctx, func() {}
+}
+
+// stopScheduling reports why no further storage work may start.
+func stopScheduling(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if turn := turnFrom(ctx); turn != nil && !time.Now().Before(turn.deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// readOnlyPayloads reports whether the invocation resolves references without writing
+// new ones.
+func readOnlyPayloads(ctx context.Context) bool {
+	turn := turnFrom(ctx)
+	return turn != nil && turn.policy.readOnly
+}
+
+// fetch runs read while accounting for the bytes it returns. reserve is an
+// upper bound of the result, held from the worker budget during the read. The
+// actual bytes stay held until the invocation finishes, because the hydrated
+// payloads stay in memory that long.
+func fetch(ctx context.Context, reserve int, read func(context.Context) ([]byte, error)) ([]byte, error) {
+	turn := turnFrom(ctx)
+	if turn == nil {
+		return read(ctx)
+	}
+	if err := turn.policy.worker.Acquire(ctx, int64(reserve)); err != nil {
+		return nil, err
+	}
+	raw, err := read(ctx)
+	if err != nil {
+		turn.policy.worker.Release(int64(reserve))
+		return nil, err
+	}
+	actual := int64(len(raw))
+	turn.mu.Lock()
+	total := turn.held + actual
+	over := total > turn.policy.maxTurnBytes
+	if !over {
+		turn.held += min(actual, int64(reserve))
+	}
+	turn.mu.Unlock()
+	if over {
+		turn.policy.worker.Release(int64(reserve))
+		return nil, fmt.Errorf("%w: hydrating %d bytes would exceed the invocation limit of %d", api.ErrLargePayloadTooLarge, total, turn.policy.maxTurnBytes)
+	}
+	if extra := int64(reserve) - min(actual, int64(reserve)); extra > 0 {
+		turn.policy.worker.Release(extra)
+	}
+	return raw, nil
+}
+
+// storageFailure classifies a store or resolver error. Temporary failures
+// (throttling, server errors, timeouts, network faults) are marked retryable so
+// the runners ask the host to deliver the work again. Everything that cannot
+// change on its own fails permanently: malformed or oversized payloads,
+// references that cannot resolve, integrity failures, unsupported references,
+// cancellation, and authorization or configuration errors.
+func storageFailure(ctx context.Context, err error) error {
+	temporary := isTemporaryStorageError(err)
+	class, level := "permanent", slog.LevelError
+	if temporary {
+		class, level = "temporary", slog.LevelWarn
+	}
+	slog.Default().Log(ctx, level, "durabletask: payload storage error", "class", class, "error", err)
+	if !temporary {
+		return err
+	}
+	return retryablePayloadError{err}
+}
+
+func isTemporaryStorageError(err error) bool {
+	for _, permanent := range []error{
+		api.ErrLargePayloadTooLarge, api.ErrLargePayloadReference, api.ErrLargePayloadIntegrity,
+		api.ErrFeatureNotSupported, context.Canceled,
+	} {
+		if errors.Is(err, permanent) {
+			return false
+		}
+	}
+	var response *azcore.ResponseError
+	if errors.As(err, &response) {
+		return response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusTooManyRequests ||
+			response.StatusCode >= http.StatusInternalServerError
+	}
+	var network net.Error
+	if errors.As(err, &network) {
+		return true
+	}
+	// Azure credential failures declare themselves as not worth retrying.
+	var nonRetriable interface{ NonRetriable() }
+	return !errors.As(err, &nonRetriable)
+}
