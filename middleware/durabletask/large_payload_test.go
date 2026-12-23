@@ -934,24 +934,10 @@ func TestLargePayloadConfigurationValidationAndRegistrationOrder(t *testing.T) {
 	}
 }
 
-func decodedResponseFlag(t *testing.T, encoded, message string, field protoreflect.Name) bool {
-	t.Helper()
-	raw, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response := newProto(t, protoreflect.FullName(message))
-	if err := proto.Unmarshal(raw, response); err != nil {
-		t.Fatal(err)
-	}
-	descriptor := response.ProtoReflect().Descriptor().Fields().ByName(field)
-	return response.ProtoReflect().Get(descriptor).Bool()
-}
-
-// The host records any invocation error as a permanent instance failure but
-// retries a turn when the worker asks for history again. Like durabletask-go's
-// worker, any payload failure asks for a retry, and other failures stay permanent.
-func TestLargePayloadOrchestrationRetriesPayloadFailures(t *testing.T) {
+// Like the Python azure-functions-durable worker, a blob failure that remains
+// after the store's own retries fails the invocation. The runner never asks the
+// host to deliver the turn again.
+func TestLargePayloadOrchestrationFailsOnPayloadFailures(t *testing.T) {
 	options := memoryPayloadOptions(t)
 	token, err := transformPayload(t.Context(), options, `"a long application value"`, true)
 	if err != nil {
@@ -963,14 +949,15 @@ func TestLargePayloadOrchestrationRetriesPayloadFailures(t *testing.T) {
 		output   string
 		resolver api.LargePayloadResolver
 		store    api.LargePayloadStore
+		want     error
 	}{
-		{name: "read failure", input: token, resolver: failingPayloadStore{resolveErr: errors.New("storage unavailable")}},
-		{name: "missing blob", input: token, resolver: failingPayloadStore{resolveErr: api.ErrLargePayloadReference}},
+		{name: "read failure", input: token, resolver: failingPayloadStore{resolveErr: errStorageUnavailable}, want: errStorageUnavailable},
+		{name: "missing blob", input: token, resolver: failingPayloadStore{resolveErr: api.ErrLargePayloadReference}, want: api.ErrLargePayloadReference},
 		{name: "corrupt blob", input: token, resolver: scriptedResolver{func(context.Context, string) ([]byte, error) {
 			return []byte(`"another value that does not match"`), nil
-		}}},
-		{name: "write failure", output: strings.Repeat("x", 64), store: failingPayloadStore{storeErr: errors.New("storage unavailable")}},
-		{name: "oversized output", output: strings.Repeat("x", 2048)},
+		}}, want: api.ErrLargePayloadIntegrity},
+		{name: "write failure", output: strings.Repeat("x", 64), store: failingPayloadStore{storeErr: errStorageUnavailable}, want: errStorageUnavailable},
+		{name: "oversized output", output: strings.Repeat("x", 2048), want: api.ErrLargePayloadTooLarge},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			scenario := *options
@@ -992,19 +979,16 @@ func TestLargePayloadOrchestrationRetriesPayloadFailures(t *testing.T) {
 				orchestratorStartedEvent(t), executionStartedEvent(t, "instance", "flow", input),
 			}))
 			result, err := d.runner.loadAndRun(t.Context(), encoded)
-			if err != nil {
-				t.Fatalf("payload failure became an invocation error: %v", err)
-			}
-			if !decodedResponseFlag(t, result, "OrchestratorResponse", "requiresHistory") {
-				t.Fatal("response does not ask the host to retry the turn")
+			if !errors.Is(err, test.want) || result != "" {
+				t.Fatalf("result=%q error=%v, want error %v and no response", result, err, test.want)
 			}
 		})
 	}
 }
 
-// Failures that are not about payloads cannot be fixed by delivering the turn
-// again, and neither can a reference found while offloading is disabled.
-func TestLargePayloadOrchestrationKeepsOtherFailuresPermanent(t *testing.T) {
+// Requests that are not about payloads fail too, and so does a reference found
+// while offloading is disabled.
+func TestLargePayloadOrchestrationFailsOnInvalidRequests(t *testing.T) {
 	options := memoryPayloadOptions(t)
 	reference := offloaded(t, options, quoted(100))
 	d := Middleware(WithLargePayloads(options))
@@ -1028,8 +1012,8 @@ func TestLargePayloadOrchestrationKeepsOtherFailuresPermanent(t *testing.T) {
 	}
 }
 
-func TestLargePayloadEntityRetriesReadFailures(t *testing.T) {
-	transient := errors.New("storage unavailable")
+func TestLargePayloadEntityFailsOnPayloadFailures(t *testing.T) {
+	transient := errStorageUnavailable
 	options := memoryPayloadOptions(t)
 	token, err := transformPayload(t.Context(), options, `"a long application value"`, true)
 	if err != nil {
@@ -1054,18 +1038,19 @@ func TestLargePayloadEntityRetriesReadFailures(t *testing.T) {
 		scenario := *options
 		scenario.Resolver = failingPayloadStore{resolveErr: resolveErr}
 		result, calls, err := run(scenario, token)
-		if err != nil || calls != 0 || !decodedResponseFlag(t, result, "EntityBatchResult", "requiresState") {
-			t.Fatalf("%s: err=%v calls=%d", name, err, calls)
+		if !errors.Is(err, resolveErr) || calls != 0 || result != "" {
+			t.Fatalf("%s: result=%q err=%v calls=%d", name, result, err, calls)
 		}
 	}
 
-	// Entity code has already run, so retrying the batch would run it again.
 	write := *options
 	write.Store = failingPayloadStore{storeErr: transient}
 	if _, calls, err := run(write, `"small"`); !errors.Is(err, transient) || calls != 1 {
 		t.Fatalf("write failure: err=%v calls=%d", err, calls)
 	}
 }
+
+var errStorageUnavailable = errors.New("storage unavailable")
 
 type unusedCredential struct{}
 

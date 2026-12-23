@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"log/slog"
 
 	"github.com/microsoft/durabletask-go/api"
 	"github.com/microsoft/durabletask-go/task"
@@ -24,10 +23,6 @@ const (
 	fieldNewEvents        = 4 // repeated HistoryEvent newEvents
 	fieldEntityParameters = 5 // OrchestratorEntityParameters entityParameters
 )
-
-// Field number of OrchestratorResponse.requiresHistory, which the host treats
-// as a request to abort the turn and retry it.
-const fieldRequiresHistory = 7
 
 // orchestrationRunner replays an orchestrator from a base64-encoded
 // OrchestratorRequest and returns a base64-encoded OrchestratorResponse,
@@ -68,22 +63,12 @@ func (r *orchestrationRunner) loadAndRun(ctx context.Context, encodedRequest str
 		r.largePayloads,
 	)
 	if err != nil {
-		if isPayloadError(err) {
-			slog.ErrorContext(ctx, "durabletask: payload hydration failed, asking the host to retry the orchestration turn",
-				"instanceId", instanceID, "error", err)
-			return retryOrchestratorTurn(instanceID), nil
-		}
 		return "", fmt.Errorf("durabletask: execute orchestrator: %w", err)
 	}
 
 	assignSubOrchestrationIDs(instanceID, results)
 	if results != nil && results.Response != nil {
 		if err := transformPayloadMessage(ctx, r.largePayloads, results.Response.ProtoReflect(), true); err != nil {
-			if isPayloadError(err) {
-				slog.ErrorContext(ctx, "durabletask: payload offload failed, asking the host to retry the orchestration turn",
-					"instanceId", instanceID, "error", err)
-				return retryOrchestratorTurn(instanceID), nil
-			}
 			return "", fmt.Errorf("durabletask: offload orchestrator response: %w", err)
 		}
 	}
@@ -97,20 +82,6 @@ func (r *orchestrationRunner) loadAndRun(ctx context.Context, encodedRequest str
 		return "", fmt.Errorf("durabletask: marshal orchestrator response: %w", err)
 	}
 	return base64.StdEncoding.EncodeToString(respBytes), nil
-}
-
-// retryOrchestratorTurn asks the host to abort this turn and deliver the work
-// item again, as durabletask-go's own worker abandons a work item. The host
-// treats OrchestratorResponse.requiresHistory like that, and any worker error
-// instead fails the instance permanently. The upstream response type is
-// internal, so the two fields the host reads are encoded directly.
-func retryOrchestratorTurn(instanceID string) string {
-	var response []byte
-	response = protowire.AppendTag(response, fieldInstanceID, protowire.BytesType)
-	response = protowire.AppendString(response, instanceID)
-	response = protowire.AppendTag(response, fieldRequiresHistory, protowire.VarintType)
-	response = protowire.AppendVarint(response, 1)
-	return base64.StdEncoding.EncodeToString(response)
 }
 
 // assignSubOrchestrationIDs fills in the instance ID of any sub-orchestration

@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -42,28 +41,6 @@ type payloadReference struct {
 	SHA256   string `json:"sha256"`
 }
 
-// payloadError marks a failure to hydrate or externalize a payload while
-// offloading is enabled. Like durabletask-go's worker, which abandons the work
-// item on any such error, the runners answer it with a retry request and the
-// host delivers the work again with backoff. Failures that are not about
-// payloads stay permanent.
-type payloadError struct{ err error }
-
-func (e payloadError) Error() string { return e.err.Error() }
-func (e payloadError) Unwrap() error { return e.err }
-
-func isPayloadError(err error) bool {
-	var payload payloadError
-	return errors.As(err, &payload)
-}
-
-// invalidPayload is an application payload the worker refuses to send. Unlike a
-// store failure it cannot succeed on redelivery, so it never becomes a payloadError.
-type invalidPayload struct{ err error }
-
-func (e invalidPayload) Error() string { return e.err.Error() }
-func (e invalidPayload) Unwrap() error { return e.err }
-
 // Functions dispatch bypasses upstream's polling worker. Its scalar codec and
 // protobuf transformations are internal, so this adapter uses the public
 // store/token contracts at the Functions transport boundary. Blob validation,
@@ -88,7 +65,7 @@ func transformPayload(ctx context.Context, options *api.LargePayloadOptions, val
 	}
 	if externalize {
 		if err := validateOutgoingPayload(value); err != nil {
-			return "", invalidPayload{err}
+			return "", err
 		}
 	}
 	if store != nil && store.IsLargePayloadToken(value) {
@@ -321,11 +298,7 @@ func transformFields(ctx context.Context, options *api.LargePayloadOptions, fiel
 	}
 	for i, field := range fields {
 		if errs[i] != nil {
-			var invalid invalidPayload
-			if options == nil || errors.As(errs[i], &invalid) {
-				return field.wrap(errs[i])
-			}
-			return payloadError{field.wrap(errs[i])}
+			return field.wrap(errs[i])
 		}
 	}
 	for i, field := range fields {

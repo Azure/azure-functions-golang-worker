@@ -128,9 +128,9 @@
 // token consumers. See the README for the reserved key and interoperability
 // boundaries.
 //
-// When a blob cannot be read or written during an orchestration turn, or read
-// before an entity batch, the host is asked to deliver the work again, as
-// durabletask-go's worker does. See the README.
+// A blob error that remains after the blob client's own retries fails the
+// orchestration, entity batch or activity, as in azure-functions-durable for
+// Python v2. See the README.
 //
 // # Further reading
 //
