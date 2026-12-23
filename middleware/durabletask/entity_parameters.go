@@ -11,8 +11,8 @@ import (
 )
 
 var errEntityReorderWindow = errors.New(
-	"durabletask: Functions entities require EntityMessageReorderWindow=0; " +
-		"the configured nonzero reorder window cannot be honored by durabletask-go",
+	"durabletask: Functions entities require extensions.durableTask.entityMessageReorderWindowInMinutes " +
+		"to be 0 in host.json; durabletask-go cannot honor a nonzero reorder window",
 )
 
 // normalizeEntityParameters clears a positive reorder window, which the

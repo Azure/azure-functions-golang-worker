@@ -106,7 +106,7 @@ func TestOrchestratorEntity_RejectsPositiveReorderWindow(t *testing.T) {
 	)
 
 	if _, err := d.runner.loadAndRun(context.Background(), base64.StdEncoding.EncodeToString(request)); err == nil ||
-		!strings.Contains(err.Error(), "EntityMessageReorderWindow=0") {
+		!strings.Contains(err.Error(), "extensions.durableTask.entityMessageReorderWindowInMinutes") {
 		t.Fatalf("positive entity reorder window error = %v, want explicit unsupported error", err)
 	}
 }

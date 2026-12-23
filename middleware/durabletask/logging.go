@@ -14,10 +14,10 @@ func invocationExecutorOption(invocation context.Context) task.TaskExecutorOptio
 }
 
 // invocationLogHandler binds only log delivery to the current Functions invocation.
-// Upstream keeps the orchestrator's context replay-stable, and entity handlers
-// get no invocation context at all, so their loggers cannot otherwise carry the
-// invocation metadata and span. Do not expose this context to user code or
-// store it on the shared runner.
+// Upstream keeps the orchestrator's context replay-stable, and its entity
+// logger is not bound to the invocation context, so neither logger can
+// otherwise carry the invocation metadata and span. Do not expose this context
+// to user code or store it on the shared runner.
 type invocationLogHandler struct {
 	slog.Handler
 	invocation context.Context

@@ -36,7 +36,7 @@ Go applications must target Linux x64 with CGO disabled
 | Capability | Status | Notes |
 | --- | --- | --- |
 | Deferred bindings | On the roadmap | SDK-typed trigger and input bindings |
-| Durable Functions | Supported | Orchestrations, activities, and management clients; requires an extension bundle with DurableTask 3.15.0 or later; entities use upstream `task.Entity` types, require `entityMessageReorderWindowInMinutes` of 0, do not support disabling operation rollback, and always report `IsSignal` as false |
+| Durable Functions | Supported | Orchestrations, activities, and management clients; requires an extension bundle with DurableTask 3.15.0 or later; entities use upstream `task.Entity` types, reject a positive `entityMessageReorderWindowInMinutes` (current bundles force it to 0, so set 0 as a safeguard), do not support disabling operation rollback, and always report `IsSignal` as false |
 
 !!! tip "Help shape the roadmap"
     Don't see the hosting plan, trigger, binding, or feature you need?

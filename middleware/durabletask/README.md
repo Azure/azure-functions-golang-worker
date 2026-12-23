@@ -102,6 +102,11 @@ app.Use(durabletask.Middleware(
 ))
 ```
 
+Function names must be unique regardless of case and trigger type. The
+Functions host indexes orchestrators, activities, and entities by name together,
+so registering `Counter` and `counter` panics instead of letting the host reject
+the whole app at startup.
+
 ## Entities
 
 Register a Functions entity with a durabletask-go `task.Entity` function. The host delivers each
@@ -155,10 +160,13 @@ d.EntityFactory("Tally", task.NewEntityObjectFactory[int, *Tally](
 `task.NewEntityFor[S]()` registers state-dispatched operations with `d.Entity`.
 Orchestrations can use durabletask-go's entity calls, signals, and locks. The
 adapter translates the Functions host's legacy event history during replay.
-Configure the host's `entityMessageReorderWindowInMinutes` to `0` for
-orchestrations that use entities. durabletask-go does not implement a positive
-reorder window, so entity history or emitted entity actions with a nonzero
-window fail explicitly rather than silently changing the ordering guarantee.
+Configure the host's `entityMessageReorderWindowInMinutes` as `0` for
+orchestrations that use entities. Current extension bundles already force this
+value when their Durable Task Scheduler provider is loaded, so the setting is
+normally a safeguard. durabletask-go does not implement a positive reorder
+window, so if a host does deliver one, entity history or emitted entity actions
+with a nonzero window fail explicitly rather than silently changing the ordering
+guarantee.
 The host's default rollback behavior is supported; setting
 `rollbackEntityOperationsOnExceptions` to `false` is rejected.
 

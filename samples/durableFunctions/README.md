@@ -41,9 +41,9 @@ registers a `counter` **entity**, with two more orchestrations that use it.
 - **Entities** register with `durable.Entity(name, fn)`, where `fn` is upstream's
   `task.Entity`; `durable.EntityFactory` accepts reflected entity objects. The function runs
   once per operation in a batch and persists state with `SetState`. Orchestrators
-  use the upstream `SignalEntity`, `LockEntities`, and `CallEntity`. The host
-  must use `"entityMessageReorderWindowInMinutes": 0` (set in this sample's
-  `host.json`); see the [middleware README](../../middleware/durabletask/README.md#entities)
+  use the upstream `SignalEntity`, `LockEntities`, and `CallEntity`. This sample's
+  `host.json` sets `"entityMessageReorderWindowInMinutes": 0` as a safeguard,
+  because the worker rejects a positive window; see the [middleware README](../../middleware/durabletask/README.md#entities)
   for the entity API and its limitations.
 - **Endpoints** are ordinary HTTP functions that reach the durable client via
   `durabletask.ClientFromContext(r.Context())`. Each starter adds
