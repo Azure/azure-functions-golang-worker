@@ -21,6 +21,8 @@ type Option func(*RegisteredFunction)
 // App represents the function application and its registered functions.
 type App struct {
 	registeredFunctions *sync.Map
+	// registerMu makes the duplicate-name check and the store atomic.
+	registerMu sync.Mutex
 	// middlewares are appended in registration order. Composed by the worker
 	// dispatcher into the per-invocation chain. See [App.Use] for ordering
 	// semantics.
@@ -336,11 +338,25 @@ func (app *App) registerFunction(name string, f any, b bindings.Bind, opts ...Op
 	}
 
 	rf.FuncId = funcId
-	if existing, loaded := app.registeredFunctions.LoadOrStore(funcId, rf); loaded {
-		existingFunc := existing.(*RegisteredFunction)
-		panic(fmt.Sprintf("duplicate function registration: %q (trigger type %q) conflicts with existing function %q",
-			rf.FuncName, rf.TriggerType, existingFunc.FuncName))
+
+	// The host indexes functions by name ignoring case across all trigger
+	// types, so reject a name that differs only by case or trigger type.
+	app.registerMu.Lock()
+	defer app.registerMu.Unlock()
+	var conflict *RegisteredFunction
+	app.registeredFunctions.Range(func(_, value any) bool {
+		existing := value.(*RegisteredFunction)
+		if strings.EqualFold(existing.FuncName, rf.FuncName) {
+			conflict = existing
+			return false
+		}
+		return true
+	})
+	if conflict != nil {
+		panic(fmt.Sprintf("duplicate function registration: %q (trigger type %q) conflicts with existing function %q (trigger type %q): function names must be unique ignoring case",
+			rf.FuncName, rf.TriggerType, conflict.FuncName, conflict.TriggerType))
 	}
+	app.registeredFunctions.Store(funcId, rf)
 	return rf
 }
 

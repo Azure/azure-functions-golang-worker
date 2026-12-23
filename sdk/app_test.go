@@ -3,6 +3,9 @@ package sdk
 import (
 	"context"
 	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -694,6 +697,88 @@ func TestMixedTriggerTypes(t *testing.T) {
 	}
 	if !triggerTypes["blobTrigger"] {
 		t.Error("expected blobTrigger in registered trigger types")
+	}
+}
+
+// --- Duplicate name tests ---
+
+func mustPanicWith(t *testing.T, want string, f func()) {
+	t.Helper()
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatal("expected panic")
+		}
+		if msg, _ := r.(string); !strings.Contains(msg, want) {
+			t.Fatalf("panic %q does not contain %q", r, want)
+		}
+	}()
+	f()
+}
+
+func TestRegister_DuplicateNameAcrossTriggersPanics(t *testing.T) {
+	app := FunctionApp()
+	app.HTTP("shared", HTTPHandler(func(w http.ResponseWriter, r *http.Request) {}))
+
+	mustPanicWith(t, "unique ignoring case", func() {
+		app.EventGrid("shared", EventGridHandler(func(ctx context.Context, e bindings.EventGridEvent) error { return nil }))
+	})
+}
+
+func TestRegister_DuplicateNameSameTriggerPanics(t *testing.T) {
+	app := FunctionApp()
+	h := HTTPHandler(func(w http.ResponseWriter, r *http.Request) {})
+	app.HTTP("same", h)
+
+	mustPanicWith(t, "duplicate function registration", func() { app.HTTP("same", h) })
+}
+
+func TestRegister_DuplicateNameCaseOnlyPanics(t *testing.T) {
+	app := FunctionApp()
+	app.HTTP("MyFunc", HTTPHandler(func(w http.ResponseWriter, r *http.Request) {}))
+
+	mustPanicWith(t, `"myfunc"`, func() {
+		app.Timer("myfunc", TimerHandler(func(ctx context.Context, t bindings.TimerInfo) error { return nil }))
+	})
+	mustPanicWith(t, `"MYFUNC"`, func() {
+		app.HTTP("MYFUNC", HTTPHandler(func(w http.ResponseWriter, r *http.Request) {}))
+	})
+}
+
+func TestRegister_DistinctNamesAcrossTriggersSucceed(t *testing.T) {
+	app := FunctionApp()
+	app.HTTP("a", HTTPHandler(func(w http.ResponseWriter, r *http.Request) {}))
+	app.EventGrid("b", EventGridHandler(func(ctx context.Context, e bindings.EventGridEvent) error { return nil }))
+}
+
+func TestRegister_ConcurrentDuplicateNameRegistersOnce(t *testing.T) {
+	app := FunctionApp()
+	h := HTTPHandler(func(w http.ResponseWriter, r *http.Request) {})
+	const n = 16
+	var wg sync.WaitGroup
+	var panics atomic.Int32
+	for i := 0; i < n; i++ {
+		name := "Race"
+		if i%2 == 1 {
+			name = "race"
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() {
+				if recover() != nil {
+					panics.Add(1)
+				}
+			}()
+			app.HTTP(name, h)
+		}()
+	}
+	wg.Wait()
+
+	count := 0
+	app.GetRegisteredFunctions().Range(func(_, _ any) bool { count++; return true })
+	if count != 1 || panics.Load() != n-1 {
+		t.Fatalf("registered %d, panics %d; want 1 and %d", count, panics.Load(), n-1)
 	}
 }
 
