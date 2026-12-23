@@ -308,14 +308,17 @@ func (d *Durable) activityInputDecoder(fn any) func(context.Context, []byte) (an
 		if err != nil || payloads == nil {
 			return output, err
 		}
-		serialized, err := json.Marshal(output)
+		// The worker sends text and byte slices as raw values without calling
+		// element marshalers, so the stored value is measured from the same
+		// form instead of from json.Marshal(output).
+		kind, sent := workerOutput(output)
+		serialized, err := json.Marshal(sent)
 		if err != nil {
 			return nil, fmt.Errorf("durabletask: serialize activity output: %w", err)
 		}
 		// The worker rejects JSON and text that are not UTF-8, and a stored
 		// reference would otherwise hide it.
-		kind, text := workerOutputKind(output)
-		if !utf8.Valid(serialized) || (kind == outputText && !utf8.ValidString(text)) {
+		if !utf8.Valid(serialized) || (kind == outputText && !utf8.ValidString(sent.(string))) {
 			return nil, errors.New("durabletask: serialize activity output: value is not valid UTF-8")
 		}
 		externalized, err := transformPayload(ctx, payloads, string(serialized), true)
@@ -349,31 +352,32 @@ const (
 	outputJSON
 )
 
-// workerOutputKind reports how the worker sends v. It mirrors the worker's
-// return encoding, which sends strings and byte slices without custom
-// marshalers as raw text or bytes, and no value for nil. The text is the
-// string the worker would send for outputText.
-func workerOutputKind(v any) (outputKind, string) {
+// workerOutput reports how the worker sends v and the value it sends. It
+// mirrors the worker's return encoding, which sends strings and byte slices
+// without custom marshalers as raw text or bytes, and no value for nil. The
+// value is the string for outputText, the underlying bytes for outputBytes and
+// v itself otherwise.
+func workerOutput(v any) (outputKind, any) {
 	rv := reflect.ValueOf(v)
 	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
 		if rv.IsNil() {
-			return outputNone, ""
+			return outputNone, v
 		}
 		rv = rv.Elem()
 	}
 	if !rv.IsValid() {
-		return outputNone, ""
+		return outputNone, v
 	}
 	t := rv.Type()
 	switch {
 	case marshals(t) || (rv.CanAddr() && marshals(reflect.PointerTo(t))):
-		return outputJSON, ""
+		return outputJSON, v
 	case t.Kind() == reflect.String && t != reflect.TypeFor[json.Number]():
 		return outputText, rv.String()
 	case t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8:
-		return outputBytes, ""
+		return outputBytes, rv.Bytes()
 	}
-	return outputJSON, ""
+	return outputJSON, v
 }
 
 func marshals(t reflect.Type) bool {
