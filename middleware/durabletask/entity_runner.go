@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"log/slog"
 
 	"github.com/microsoft/durabletask-go/api"
 	"github.com/microsoft/durabletask-go/task"
@@ -71,11 +70,6 @@ func executeEntityBatch[Request, Response any, RequestPtr interface {
 		return requiresEntityState[Response, ResponsePtr]()
 	}
 	if err := transformPayloadMessage(ctx, payloads, requestMessage, false); err != nil {
-		if isPayloadError(err) {
-			// Nothing has run yet, so the host can safely deliver the batch again.
-			slog.ErrorContext(ctx, "durabletask: payload hydration failed, asking the host to retry the entity batch", "error", err)
-			return requiresEntityState[Response, ResponsePtr]()
-		}
 		var zero ResponsePtr
 		return zero, err
 	}

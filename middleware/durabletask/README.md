@@ -87,8 +87,7 @@ invocation rather than the individual task, so avoid the key in application data
 Ordinary strings containing tokens or envelope JSON,
 and objects with the key nested beneath an application property, remain unchanged.
 Malformed recognized envelopes and unsupported versions are errors when
-offloading is enabled, and an orchestration or entity turn that reads one is
-delivered again as described below. When it is disabled, only a genuine
+offloading is enabled, and they fail the invocation that reads one. When it is disabled, only a genuine
 reference is recognized and fails, and other objects using the key stay
 application data.
 Reserved references fail when a compatible store is unavailable.
@@ -131,23 +130,17 @@ an active instance's history may still reference.
 Do not perform blob I/O in orchestrator user code. The adapter hydrates before
 replay and externalizes actions after execution, outside deterministic replay.
 
-When reading or writing a blob fails during an orchestration turn, or when
-reading one fails before an entity batch runs, the worker asks the host to abort
-and deliver the work again, and the host retries with backoff. This matches
-durabletask-go, whose worker abandons the work item on any such error. The error
-is logged. A payload that can never be read, such as a deleted blob or a failed
-integrity check, is therefore delivered again until the host gives up, so fix or
-restore the blob. Payloads the worker refuses to send, such as invalid UTF-8 or a
-reserved `$durabletaskPayload` key in an output, fail the invocation instead.
-Writing the results of an entity batch cannot be retried, since that would run the
-entity code again, so a failure there fails the invocation. An activity has no way
-to ask the host for another delivery, so a blob failure while reading its input or
-writing its output fails the activity. A management client returns the error to
-its caller, as upstream's client does.
+A blob read or write error that remains after the blob client's own retries fails
+the orchestration, entity batch or activity that hit it, as in
+azure-functions-durable for Python v2. The worker never asks the host to deliver
+the work again. The upstream Azure Blob store already retries transient errors
+before it reports one. A management client returns the error to its caller.
+Payloads the worker refuses to send, such as invalid UTF-8 or a reserved
+`$durabletaskPayload` key in an output, fail the invocation the same way.
 
 Callers of the host's `raiseEvent` webhook must not send an object with the
 reserved `$durabletaskPayload` key. With offloading enabled, a malformed envelope
-is delivered again until the host gives up, so the orchestration stalls.
+fails the orchestration that receives the event.
 
 Once offloading is enabled, turning it off or pointing it at a different store
 strands the references already in instance histories, and those instances fail.

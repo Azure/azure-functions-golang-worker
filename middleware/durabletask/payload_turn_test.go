@@ -106,9 +106,8 @@ func activityAdapter(t *testing.T, d *Durable) func(context.Context, []byte) (an
 	return nil
 }
 
-// Like durabletask-go's worker, the orchestration and entity runners ask the
-// host to deliver the work again when a payload fails its integrity check, and
-// an activity reports it as its failure.
+// A payload that fails its integrity check fails the orchestration, entity
+// batch and activity invocation alike, with no response for the host.
 func TestCorruptPayloadsInEveryRunner(t *testing.T) {
 	options := memoryPayloadOptions(t)
 	input := offloaded(t, options, quoted(100))
@@ -128,8 +127,7 @@ func TestCorruptPayloadsInEveryRunner(t *testing.T) {
 			history := base64.StdEncoding.EncodeToString(encodeOrchestratorRequest("instance", nil, [][]byte{
 				orchestratorStartedEvent(t), executionStartedEvent(t, "instance", "flow", input),
 			}))
-			if result, err := d.runner.loadAndRun(t.Context(), history); err != nil ||
-				!decodedResponseFlag(t, result, "OrchestratorResponse", "requiresHistory") {
+			if result, err := d.runner.loadAndRun(t.Context(), history); !errors.Is(err, api.ErrLargePayloadIntegrity) || result != "" {
 				t.Errorf("orchestration = %q, %v", result, err)
 			}
 			batch := marshalEntityBatch(t, map[string]any{
@@ -137,7 +135,7 @@ func TestCorruptPayloadsInEveryRunner(t *testing.T) {
 				"operations": []any{map[string]any{"operation": "echo", "requestId": "75c3c988-b119-46da-b267-6f1b9d7ac930", "input": input}},
 			})
 			result, err := runEntityBatch(t.Context(), d.registry, batch, scenario)
-			if err != nil || !decodedResponseFlag(t, result, "EntityBatchResult", "requiresState") {
+			if !errors.Is(err, api.ErrLargePayloadIntegrity) || result != "" {
 				t.Errorf("entity = %q, %v", result, err)
 			}
 			if _, err := activityAdapter(t, d)(t.Context(), []byte(input)); !errors.Is(err, api.ErrLargePayloadIntegrity) {

@@ -270,10 +270,10 @@ func TestDurableBlobOffloadingBoundaries(t *testing.T) {
 		}
 	})
 
-	// A temporary storage error must not fail the instance. The worker asks
-	// the host to deliver the work again, so one failed blob operation only
-	// delays the result.
-	t.Run("temporary blob failures are retried", func(t *testing.T) {
+	// A blob error that survives the store's own retries fails the orchestration,
+	// as in azure-functions-durable for Python v2. The worker does not ask the
+	// host to deliver the turn again, so exactly one operation fails.
+	t.Run("blob failures fail the orchestration", func(t *testing.T) {
 		failNext := func(t *testing.T, reads, writes int) int {
 			t.Helper()
 			status, response := app.postRaw(fmt.Sprintf("/api/blob-offloading/fail-next?reads=%d&writes=%d", reads, writes), nil)
@@ -288,36 +288,17 @@ func TestDurableBlobOffloadingBoundaries(t *testing.T) {
 				t.Fatalf("injected %d failures, want exactly 1", got)
 			}
 		}
-		body, want := jsonStringOfSize(t, 2*blobThresholdBytes, false)
+		body, _ := jsonStringOfSize(t, 2*blobThresholdBytes, false)
 
 		t.Run("orchestration read", func(t *testing.T) {
 			before := failNext(t, 1, 0)
-			status := app.waitForCompletion(app.scheduleRaw("/api/blob-offloading/echo", body))
-			var got string
-			if err := json.Unmarshal(status.Output, &got); err != nil || got != want {
-				t.Fatalf("string did not round-trip after the retry (err %v)", err)
-			}
+			app.waitForFailure(app.scheduleRaw("/api/blob-offloading/echo", body))
 			wantInjected(t, before)
 		})
 
 		t.Run("orchestration write", func(t *testing.T) {
-			const size = 2 * blobThresholdBytes
 			before := failNext(t, 0, 1)
-			status := app.waitForCompletion(app.scheduleRaw("/api/blob-offloading/large-input", []byte(fmt.Sprintf(`{"size":%d}`, size))))
-			if string(status.Output) != fmt.Sprint(size) {
-				t.Fatalf("output %s, want %d", status.Output, size)
-			}
-			wantInjected(t, before)
-		})
-
-		t.Run("entity read", func(t *testing.T) {
-			value := blobPayloadValue{Value: strings.Repeat("retry-", 60000)}
-			before := failNext(t, 1, 0)
-			status, response := app.post("/api/blob-offloading/entity", value)
-			var got blobPayloadValue
-			if status != http.StatusOK || json.Unmarshal(response, &got) != nil || got != value {
-				t.Fatalf("status %d, signal was not applied after the retry: %.300s", status, response)
-			}
+			app.waitForFailure(app.scheduleRaw("/api/blob-offloading/large-input", []byte(fmt.Sprintf(`{"size":%d}`, 2*blobThresholdBytes))))
 			wantInjected(t, before)
 		})
 	})
