@@ -43,7 +43,8 @@ registers a `counter` **entity**, with two more orchestrations that use it.
   once per operation in a batch and persists state with `SetState`. Orchestrators
   use the upstream `SignalEntity`, `LockEntities`, and `CallEntity`. This sample's
   `host.json` sets `"entityMessageReorderWindowInMinutes": 0` as a safeguard,
-  because the worker rejects a positive window; see the [middleware README](../../middleware/durabletask/README.md#entities)
+  because the worker rejects a positive window. Entities are validated on the
+  Azure Storage provider only, not yet on Durable Task Scheduler; see the [middleware README](../../middleware/durabletask/README.md#entities)
   for the entity API and its limitations.
 - **Endpoints** are ordinary HTTP functions that reach the durable client via
   `durabletask.ClientFromContext(r.Context())`. Each starter adds

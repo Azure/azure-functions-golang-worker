@@ -179,8 +179,13 @@ call-versus-signal metadata for entity handlers.
 
 The inherited management client exposes `SignalEntity`, `GetEntity`,
 `QueryEntities`, and `CleanEntityStorage` unchanged. These are exercised against the Functions host's
-Azure Storage provider in the integration suite. Other providers must support
-the corresponding Durable Task gRPC methods.
+Azure Storage provider in the integration suite.
+
+Entities are validated on the Azure Storage provider only. They are not yet
+validated on the Durable Task Scheduler for Go. A local scheduler emulator run
+passed most of the entity integration tests, but it is not enough to claim
+support, and the emulator removes an entity record as soon as its state is
+reset, unlike Azure Storage.
 
 ## Sub-orchestrations
 
