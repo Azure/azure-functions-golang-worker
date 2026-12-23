@@ -352,6 +352,50 @@ func TestLargePayloadInlineActivityResultUsesMeasuredBytes(t *testing.T) {
 	}
 }
 
+type markedByte uint8
+
+func (markedByte) MarshalJSON() ([]byte, error) { return []byte(`"marked"`), nil }
+
+type failingByte uint8
+
+func (failingByte) MarshalJSON() ([]byte, error) { return nil, errors.New("element marshaler must not run") }
+
+// The worker sends a byte slice as its raw bytes without calling element
+// marshalers, so offloading must measure and store the same bytes.
+func TestLargePayloadActivityByteSliceIgnoresElementMarshalers(t *testing.T) {
+	options := memoryPayloadOptions(t)
+	options.ThresholdBytes = 128
+	d := Middleware(WithLargePayloads(options))
+	large := strings.Repeat("b", 400)
+	for name, value := range map[string]any{
+		"marked":      []markedByte(large),
+		"failing":     []failingByte(large),
+		"small":       []failingByte("small"),
+		"marked ptr":  &[]markedByte{'a', 'b'},
+		"plain named": namedBytes(large),
+	} {
+		adapter := d.activityInputDecoder(func(context.Context) (any, error) { return value, nil })
+		out, err := adapter(t.Context(), nil)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		wire, _ := json.Marshal(out)
+		if !isFunctionsPayloadReference(t, string(wire)) {
+			if !reflect.DeepEqual(out, value) {
+				t.Fatalf("%s: inline result = %#v, want it unchanged", name, out)
+			}
+			continue
+		}
+		got, err := transformPayload(t.Context(), options, string(wire), false)
+		want, _ := json.Marshal([]byte(large))
+		if err != nil || got != string(want) {
+			t.Fatalf("%s: stored %q, want base64 %q, error %v", name, got, want, err)
+		}
+	}
+}
+
+type namedBytes []byte
+
 func TestLargePayloadActivityRejectsInvalidUTF8Output(t *testing.T) {
 	options := memoryPayloadOptions(t)
 	options.ThresholdBytes = 128
