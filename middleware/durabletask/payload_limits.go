@@ -221,7 +221,8 @@ func storageFailure(ctx context.Context, err error) error {
 
 // isTemporaryStorageError is an allowlist, because redelivering a failure that
 // cannot heal never ends. Unrecognized errors, such as corrupt compressed data,
-// a missing file or a rejected credential, are permanent.
+// a missing file or a rejected credential, are permanent. Azure marks every
+// token failure as non-retriable, whatever its cause, so only the cause counts.
 func isTemporaryStorageError(err error) bool {
 	for _, permanent := range []error{
 		api.ErrLargePayloadTooLarge, api.ErrLargePayloadReference, api.ErrLargePayloadIntegrity,
@@ -230,11 +231,6 @@ func isTemporaryStorageError(err error) bool {
 		if errors.Is(err, permanent) {
 			return false
 		}
-	}
-	// Azure credential failures declare themselves as not worth retrying.
-	var nonRetriable interface{ NonRetriable() }
-	if errors.As(err, &nonRetriable) {
-		return false
 	}
 	var response *azcore.ResponseError
 	if errors.As(err, &response) {
@@ -245,6 +241,16 @@ func isTemporaryStorageError(err error) bool {
 	if errors.As(err, &certificate) {
 		return false
 	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		return !dns.IsNotFound
+	}
+	// A bare *url.Error also implements net.Error, for example for an
+	// unsupported scheme, so a connection level error or a timeout is required.
+	var connection *net.OpError
 	var network net.Error
-	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &network)
+	return errors.As(err, &connection) || (errors.As(err, &network) && network.Timeout())
 }
