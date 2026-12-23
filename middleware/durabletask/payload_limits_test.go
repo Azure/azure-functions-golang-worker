@@ -151,6 +151,73 @@ func TestPayloadTurnDeadlineStopsScheduling(t *testing.T) {
 	}
 }
 
+// Activities and entities spend their own time between hydrating the input and
+// writing the result, and that time must not consume the write-back deadline.
+func TestPayloadWriteDeadlineStartsAfterUserCode(t *testing.T) {
+	options := memoryPayloadOptions(t)
+	policy, err := newPayloadPolicy(options, false, LargePayloadLimits{TurnTimeout: 40 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, finish := policy.begin(t.Context())
+	defer finish()
+	time.Sleep(80 * time.Millisecond)
+	large := strings.Repeat("z", 64)
+	token, err := offloadPayload(ctx, options, large)
+	if err != nil || token == large {
+		t.Fatalf("result written after slow user code: %q, %v", token, err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	if err := transformPayloadMessages(ctx, options, nil, false); err != nil {
+		t.Fatalf("empty transform after the deadline: %v", err)
+	}
+	_, err = transformPayload(ctx, options, offloaded(t, options, quoted(100)), false)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a read past the write deadline = %v", err)
+	}
+}
+
+func TestPayloadWorkerBytesReleasedWhenResolverPanics(t *testing.T) {
+	options := memoryPayloadOptions(t)
+	envelope := offloaded(t, options, quoted(100))
+	scenario := *options
+	scenario.Resolver = scriptedResolver{func(context.Context, string) ([]byte, error) { panic("resolver bug") }}
+	policy, err := newPayloadPolicy(options, false, LargePayloadLimits{MaxTurnBytes: 2048, MaxWorkerBytes: 2048})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, finish := policy.begin(t.Context())
+	defer finish()
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = transformPayload(ctx, &scenario, envelope, false)
+	}()
+	if !policy.worker.TryAcquire(2048) {
+		t.Fatal("a panicking resolver kept its reservation")
+	}
+}
+
+// A management client taken from an invocation's context is not an invocation
+// read and must not be charged to its limits.
+func TestManagementReadsIgnoreTheInvocationTurn(t *testing.T) {
+	options := memoryPayloadOptions(t)
+	message, _ := externalizedActions(t, options, 2)
+	control, _ := externalizedActions(t, options, 2)
+	policy, err := newPayloadPolicy(options, false, LargePayloadLimits{TurnTimeout: time.Nanosecond, MaxTurnBytes: int64(options.MaxPayloadBytes)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, finish := policy.begin(t.Context())
+	defer finish()
+	time.Sleep(time.Millisecond)
+	connection := functionsPayloadConnection{readOptions: options}
+	if err := connection.receive(ctx, message); err != nil {
+		t.Fatalf("management read inside an expired turn: %v", err)
+	}
+	if err := transformPayloadMessage(ctx, options, control.ProtoReflect(), false); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("control: invocation read in the same turn = %v", err)
+	}
+}
 func TestPayloadStorageErrorClassesAtTheRunner(t *testing.T) {
 	options := memoryPayloadOptions(t)
 	input := offloaded(t, options, quoted(100))

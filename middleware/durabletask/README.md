@@ -136,11 +136,12 @@ worker asks the host to abort and deliver the work again. Permanent errors still
 fail, including payloads over the cap, invalid or missing references and
 integrity failures. A custom store should return the `api.ErrLargePayload*`
 errors for failures that retrying cannot fix. A throttling (429), timeout, server
-(5xx) or network error is temporary. Authentication, authorization (401 and 403),
-missing container or blob and invalid credential errors are lasting
-configuration problems, so they fail the instance rather than being redelivered
-forever. Each storage error is logged with its `class`, `temporary` or
-`permanent`. Any other error, including a deadline expiry, is treated as temporary.
+(5xx) or network error is temporary, as is a timeout. Authentication,
+authorization (401 and 403), missing container or blob, invalid credential,
+certificate and corrupt data errors are lasting problems, so they fail the instance
+rather than being redelivered forever. Only the temporary classes above are
+redelivered. Any other error is permanent. Each storage error is logged with its
+`class`, `temporary` or `permanent`.
 Writing the results of an entity batch cannot be retried, since that would run the
 entity code again, so a failure there fails the invocation.
 
@@ -152,18 +153,23 @@ that receives the event.
 
 Every orchestration turn, entity batch and activity call has a storage budget,
 set with `WithLargePayloadLimits`. `TurnTimeout` (default 2 minutes, keep it
-below the host function timeout) bounds all blob I/O of the invocation, and no
-read starts after it expires. `MaxTurnBytes` (default 64 MiB, at least
+below the host function timeout) bounds the blob I/O of the invocation, and no
+read starts after it expires. User code does not use it up. The deadline restarts
+when the results are written. `MaxTurnBytes` (default 64 MiB, at least
 `MaxPayloadBytes`) caps the bytes hydrated in one invocation, and exceeding it
 fails the invocation with `api.ErrLargePayloadTooLarge`. `MaxWorkerBytes`
 (default 256 MiB) caps the bytes held across concurrent invocations. A read
 waits for capacity until the turn deadline. Then an orchestration turn or entity
-batch is delivered again, and an activity call fails with the timeout.
+batch is delivered again, and an activity call fails with the timeout. An invocation
+keeps the bytes it hydrated until it finishes while it waits for more, so many large
+turns at once, for example five turns of about 51 MiB against the default 256 MiB,
+can stall one another until the deadline and then be delivered again. Size
+`MaxWorkerBytes` for the expected concurrency.
 A read reserves the payload size, or `MaxPayloadBytes` for tokens with no known
 size. Orchestration replay does not hydrate the inputs of past scheduled
 activities and sub-orchestrations, because replay matches them by name and
 version only. A history containing a rewind hydrates everything. Management
-clients are outside these limits.
+clients are outside these limits, including one taken from the context of a function.
 
 ### Rolling out
 

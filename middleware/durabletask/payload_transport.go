@@ -157,7 +157,7 @@ func (c functionsPayloadConnection) NewStream(ctx context.Context, desc *grpc.St
 // receive converts the application payloads of an incoming message.
 func (c functionsPayloadConnection) receive(ctx context.Context, response proto.Message) error {
 	if c.readOptions != nil {
-		return transformPayloadMessage(ctx, c.readOptions, response.ProtoReflect(), false)
+		return transformPayloadMessage(withoutPayloadTurn(ctx), c.readOptions, response.ProtoReflect(), false)
 	}
 	return transformPayloadWireMessage(response.ProtoReflect(), false, c.tokenStore, c.strict)
 }
