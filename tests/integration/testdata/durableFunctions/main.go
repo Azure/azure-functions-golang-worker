@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -607,7 +608,7 @@ func GetExpenseStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "durable client unavailable", http.StatusInternalServerError)
 		return
 	}
-	meta, err := client.FetchOrchestrationMetadata(r.Context(),
+	meta, err := client.FetchOrchestrationMetadata(withPollRead(r.Context()),
 		api.InstanceID(instanceIDFromPath(r, "expenses")))
 	if errors.Is(err, api.ErrInstanceNotFound) {
 		http.Error(w, "no such instance", http.StatusNotFound)
@@ -658,6 +659,17 @@ func main() {
 	app := sdk.FunctionApp()
 
 	durable := durabletask.Middleware()
+	payloadStore, err := newBlobPayloadStore()
+	if err != nil {
+		panic(err)
+	}
+	if payloadStore != nil {
+		durable = durabletask.Middleware(durabletask.WithLargePayloads(payloadStore.options))
+		registerBlobOffloading(app, durable, payloadStore)
+	} else if os.Getenv(blobPayloadControlEnv) != "" {
+		// Same functions with offloading disabled, to compare against the opt-in path.
+		registerBlobOffloading(app, durable, nil)
+	}
 
 	durable.Orchestrator("HelloCities", HelloCities)
 	durable.Orchestrator("ProcessExpense", ProcessExpense)

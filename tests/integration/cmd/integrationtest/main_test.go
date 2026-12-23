@@ -64,6 +64,10 @@ func TestIntegrationTestPatternSelectsEveryScenario(t *testing.T) {
 		"TestSQLTriggerFiresOnChanges",
 		"TestDurableOrchestrations",
 		"TestDurableMiddlewareOrdering",
+		"TestDurableEntities",
+		"TestDurableBlobOffloadingRoundTrip",
+		"TestDurableBlobOffloadingBoundaries",
+		"TestDurableBlobOffloadingDisabledControl",
 	}
 	for _, testName := range expectedTests {
 		if !pattern.MatchString(testName) {

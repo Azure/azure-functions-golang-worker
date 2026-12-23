@@ -27,6 +27,128 @@ func main() {
 API reference: <https://pkg.go.dev/github.com/azure/azure-functions-golang-worker/middleware/durabletask>.
 A complete application is in [`samples/durableFunctions`](../../samples/durableFunctions).
 
+## Blob payload offloading
+
+Offloading is opt-in. Construct durabletask-go's Azure Blob store once, then
+give its options to the middleware before registering functions:
+
+```go
+import (
+	"github.com/microsoft/durabletask-go/api"
+	"github.com/microsoft/durabletask-go/payload"
+)
+
+store, err := payload.NewAzureBlobStore(payload.AzureBlobStoreOptions{
+	ConnectionString: os.Getenv("DURABLE_PAYLOAD_STORAGE"),
+})
+if err != nil {
+	log.Fatal(err)
+}
+options := &api.LargePayloadOptions{Store: store, Resolver: store}
+durable := durabletask.Middleware(durabletask.WithLargePayloads(options))
+durable.Orchestrator("HelloCities", HelloCities)
+durable.Activity("SayHello", SayHello)
+app.Use(durable)
+```
+
+Alternatively, set `AccountURL` and `Credential` on `AzureBlobStoreOptions`
+for token authentication. Exactly one authentication mode is required. The
+store owns URL and token validation, compression, and integrity checks. Its
+defaults are a `durabletask-payloads` container, gzip compression, an inclusive
+256 KiB threshold, and a 10 MiB uncompressed payload limit. Thresholds measure
+the serialized UTF-8 JSON bytes, not the size of the Go value or compressed
+blob. `api.LargePayloadOptions` can override the threshold and limit subject
+to the store's validation. Invalid options panic during middleware/client
+construction rather than failing only when a large payload first appears.
+
+The same configuration covers orchestration history and actions, activity
+inputs and results, entity state, operation inputs and results, entity actions,
+and management requests and responses supported by durabletask-go. Application
+handlers see their original JSON values, not storage references. The upstream
+store writes native `blob:v2:` tokens and reads `blob:v1:` as well. An activity
+returning `[]byte` reaches the orchestration as the same base64 JSON string
+whether or not its result is offloaded.
+
+Functions needs a distinct transport representation. Its activity binding parses
+inputs as JSON before dispatch, and the Azure Storage backend interprets raw
+absolute URIs as its own large-message references. This middleware therefore
+transports upstream references inside a versioned JSON object:
+
+```json
+{"$durabletaskPayload":{"version":1,"reference":"blob:v2:https://account.blob.core.windows.net/durabletask-payloads/example"}}
+```
+
+`$durabletaskPayload` is reserved at the top level of a payload object.
+Payload text must be valid UTF-8, as it is without offloading, and is rejected
+before it can be stored.
+Application outputs and management inputs, including raw-input options, using that key are rejected rather
+than accidentally hydrated. A rejected orchestration or entity payload fails that
+invocation rather than the individual task, so avoid the key in application data.
+Ordinary strings containing tokens or envelope JSON,
+and objects with the key nested beneath an application property, remain unchanged.
+Malformed recognized envelopes and unsupported versions are errors when
+offloading is enabled, and they fail the invocation that reads one. When it is disabled, only a genuine
+reference is recognized and fails, and other objects using the key stay
+application data.
+Reserved references fail when a compatible store is unavailable.
+Custom token stores use the same envelope for tokens recognized by their
+`IsLargePayloadToken` method, including opaque absolute URLs. Configure the same
+token store on clients and execution middleware. Quoted application strings are
+not token references.
+
+This envelope is a Go Functions middleware protocol, not the Functions
+extension's built-in `payloadStorageEnabled` feature. All consumers of these
+histories must understand it. Raw DTS token consumers and other SDKs do not
+automatically understand the envelope. Sharing the upstream blob format alone
+does not establish cross-SDK orchestration interoperability.
+
+Clients supplied through `WithClient`, created from `DURABLE_TASK_GRPC_ENDPOINT`,
+or cached from a `ClientInput()` binding use the middleware's configuration.
+Without `WithLargePayloads`, middleware adopts an explicitly supplied client's
+configuration. An explicit middleware option takes precedence without modifying
+the caller's client. For an independently used client, use the same options:
+
+```go
+client, err := durabletask.Dial(endpoint,
+	durabletask.WithClientLargePayloads(options))
+// Or NewClient(conn, durabletask.WithClientLargePayloads(options)).
+```
+
+The caller still closes clients supplied through `WithClient`. Middleware closes
+only connections it creates. With no payload configuration, existing inline
+payload behavior is unchanged. `AzureWebJobsStorage` never enables this feature
+implicitly.
+
+All participating workers and management clients need access to the same blob
+store. The host's built-in HTTP status endpoint is not configured by this
+middleware and may expose reference envelopes. Use the configured Go client when hydrated
+management values are required. Blob lifecycle and retention are application
+responsibilities. Failed turns, retried writes and custom status values can leave
+unreferenced blobs, because a successful turn uploads a large custom status again
+even when it is unchanged. Keep custom status small, and do not delete blobs that
+an active instance's history may still reference.
+Do not perform blob I/O in orchestrator user code. The adapter hydrates before
+replay and externalizes actions after execution, outside deterministic replay.
+
+A blob read or write error that remains after the blob client's own retries fails
+the orchestration, entity batch or activity that hit it, as in
+azure-functions-durable for Python v2. The worker never asks the host to deliver
+the work again. The upstream Azure Blob store already retries transient errors
+before it reports one. A management client returns the error to its caller.
+Payloads the worker refuses to send, such as invalid UTF-8 or a reserved
+`$durabletaskPayload` key in an output, fail the invocation the same way.
+
+Callers of the host's `raiseEvent` webhook must not send an object with the
+reserved `$durabletaskPayload` key. With offloading enabled, a malformed envelope
+fails the orchestration that receives the event.
+
+Once offloading is enabled, turning it off or pointing it at a different store
+strands the references already in instance histories, and those instances fail.
+Upstream behaves the same way. Orchestration replay does not hydrate the inputs
+of past scheduled activities and sub-orchestrations, because replay matches them
+by name and version only. A history containing a rewind hydrates everything. At
+most eight blob requests run at once for one message.
+
 ## Requirements
 
 Durable Functions needs an extension bundle whose DurableTask extension is

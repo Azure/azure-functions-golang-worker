@@ -157,7 +157,7 @@ func executeFirstTurn(t *testing.T, registry *task.TaskRegistry, instanceID, nam
 	_, pastEvents, newEvents := decodeRequest(t, encoded)
 
 	executor := task.NewTaskExecutor(registry)
-	results, err := executeOrchestrator(context.Background(), executor.ExecuteOrchestrator, instanceID, pastEvents, newEvents, nil)
+	results, err := executeOrchestrator(context.Background(), executor.ExecuteOrchestrator, instanceID, pastEvents, newEvents, nil, nil)
 	if err != nil {
 		t.Fatalf("execute orchestrator: %v", err)
 	}
