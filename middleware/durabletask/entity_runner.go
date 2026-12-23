@@ -83,7 +83,7 @@ func executeEntityBatch[Request, Response any, RequestPtr interface {
 		var zero ResponsePtr
 		return zero, err
 	}
-	if err := transformPayloadMessage(ctx, payloads, ResponsePtr(response).ProtoReflect(), true); err != nil {
+	if err := offloadPayloadMessage(ctx, payloads, ResponsePtr(response).ProtoReflect()); err != nil {
 		var zero ResponsePtr
 		return zero, err
 	}

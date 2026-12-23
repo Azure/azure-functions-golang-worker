@@ -26,6 +26,8 @@ const (
 	blobPayloadAccessTokenEnv      = "DURABLE_TEST_BLOB_ACCESS_TOKEN"
 	// blobPayloadControlEnv registers the same functions with offloading disabled.
 	blobPayloadControlEnv = "DURABLE_TEST_BLOB_CONTROL"
+	// blobPayloadReadOnlyEnv resolves references without offloading new payloads.
+	blobPayloadReadOnlyEnv = "DURABLE_TEST_BLOB_READ_ONLY"
 )
 
 type blobPayloadStore struct {
@@ -122,12 +124,24 @@ func (s *blobPayloadStore) StoreToken(ctx context.Context, data []byte) (string,
 }
 
 func (s *blobPayloadStore) ResolveToken(ctx context.Context, token string) ([]byte, error) {
-	if s.consumeFailure(&s.failReads) {
+	if !isPollRead(ctx) && s.consumeFailure(&s.failReads) {
 		return nil, errInjectedStorageFailure
 	}
 	return s.AzureBlobStore.ResolveToken(ctx, token)
 }
 
+// pollReadKey marks status polling, so an armed read failure is left for the
+// worker invocation the test is exercising instead of the test's own polling.
+type pollReadKey struct{}
+
+func withPollRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, pollReadKey{}, true)
+}
+
+func isPollRead(ctx context.Context) bool {
+	polled, _ := ctx.Value(pollReadKey{}).(bool)
+	return polled
+}
 // errInjectedStorageFailure stands in for a temporary storage error, which the
 // middleware retries.
 var errInjectedStorageFailure = errors.New("injected temporary storage failure")

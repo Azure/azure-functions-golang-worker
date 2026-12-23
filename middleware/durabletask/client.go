@@ -53,7 +53,8 @@ type Client struct {
 	conn          *grpc.ClientConn // owned (non-nil) only when created via Dial
 	connection    grpc.ClientConnInterface
 	largePayloads *api.LargePayloadOptions
-
+	// payloadReadOnly resolves references without offloading new payloads.
+	payloadReadOnly bool
 	// httpBaseURL is the durable webhook root the host advertised through the
 	// durable client binding (…/runtime/webhooks/durabletask). Empty when the
 	// client was not created from a binding, in which case the management URLs
@@ -72,7 +73,7 @@ func NewClient(conn grpc.ClientConnInterface, opts ...ClientOption) *Client {
 	for _, opt := range opts {
 		opt(c)
 	}
-	c.configurePayloads(c.largePayloads)
+	c.configurePayloads(c.largePayloads, c.payloadReadOnly)
 	return c
 }
 
@@ -82,17 +83,45 @@ type ClientOption func(*Client)
 // WithClientLargePayloads configures management payload offloading. Pass the
 // same options to middleware WithLargePayloads when executing under Functions.
 func WithClientLargePayloads(options *api.LargePayloadOptions) ClientOption {
-	return func(c *Client) { c.largePayloads = mustNormalizeLargePayloads(options) }
+	return func(c *Client) {
+		c.largePayloads = mustNormalizeLargePayloads(options)
+		c.payloadReadOnly = false
+	}
 }
 
-func (c *Client) configurePayloads(options *api.LargePayloadOptions) {
-	c.largePayloads = options
-	var store api.LargePayloadTokenStore
-	if options != nil {
-		store = options.TokenStore
+// WithClientLargePayloadReads is the management counterpart of
+// WithLargePayloadReads. The client resolves references in responses and sends
+// new payloads inline.
+func WithClientLargePayloadReads(options *api.LargePayloadOptions) ClientOption {
+	return func(c *Client) {
+		c.largePayloads = mustNormalizeLargePayloads(options)
+		c.payloadReadOnly = c.largePayloads != nil
 	}
-	c.TaskHubGrpcClient = dtclient.NewTaskHubGrpcClient(functionsPayloadConnection{ClientConnInterface: c.connection, tokenStore: store, strict: options != nil}, api.NewSlogLogger(slog.Default()),
-		dtclient.WithLargePayloads(options))
+}
+
+// clientPayloadOption mirrors the payload mode of the middleware.
+func clientPayloadOption(options *api.LargePayloadOptions, readOnly bool) ClientOption {
+	if readOnly {
+		return WithClientLargePayloadReads(options)
+	}
+	return WithClientLargePayloads(options)
+}
+
+func (c *Client) configurePayloads(options *api.LargePayloadOptions, readOnly bool) {
+	c.largePayloads = options
+	c.payloadReadOnly = readOnly && options != nil
+	connection := functionsPayloadConnection{ClientConnInterface: c.connection, strict: options != nil}
+	var upstream *api.LargePayloadOptions
+	if options != nil {
+		connection.tokenStore = options.TokenStore
+		if c.payloadReadOnly {
+			connection.readOptions = options
+		} else {
+			upstream = options
+		}
+	}
+	c.TaskHubGrpcClient = dtclient.NewTaskHubGrpcClient(connection, api.NewSlogLogger(slog.Default()),
+		dtclient.WithLargePayloads(upstream))
 }
 
 // The final option validates the configured request once, after every caller
@@ -153,7 +182,7 @@ func Dial(endpoint string, opts ...ClientOption) (*Client, error) {
 		return nil, fmt.Errorf("durabletask: dial %q: %w", endpoint, err)
 	}
 	c.connection = conn
-	c.configurePayloads(c.largePayloads)
+	c.configurePayloads(c.largePayloads, c.payloadReadOnly)
 	c.conn = conn
 	return c, nil
 }

@@ -128,6 +128,13 @@
 // token consumers. See the README for the reserved key and interoperability
 // boundaries.
 //
+// [WithLargePayloadReads] and [WithClientLargePayloadReads] resolve existing
+// references without writing new ones, so a rollout can deploy readers before
+// enabling writes. [WithLargePayloadLimits] bounds the storage time and the
+// bytes hydrated by one invocation and by the whole worker. Temporary storage
+// failures make the host deliver the orchestration turn or entity batch again,
+// while lasting ones fail it. See the README.
+//
 // # Further reading
 //
 // The package README covers the operational side: the extension bundle
