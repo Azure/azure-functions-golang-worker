@@ -34,6 +34,7 @@ type fanOutRequest struct {
 func registerBlobScenarios(app *sdk.App, durable *durabletask.Durable) {
 	durable.Orchestrator("BlobEcho", BlobEcho)
 	durable.Orchestrator("BlobGenerate", BlobGenerate)
+	durable.Orchestrator("BlobLargeInput", BlobLargeInput)
 	durable.Orchestrator("BlobFanOut", BlobFanOut)
 	durable.Activity("BlobAnyEcho", BlobAnyEcho)
 	durable.Activity("BlobGenerateString", BlobGenerateString)
@@ -65,6 +66,7 @@ func registerBlobScenarios(app *sdk.App, durable *durabletask.Durable) {
 	}
 	startRaw("StartBlobEcho", "blob-offloading/echo", "BlobEcho")
 	startRaw("StartBlobGenerate", "blob-offloading/generate", "BlobGenerate")
+	startRaw("StartBlobLargeInput", "blob-offloading/large-input", "BlobLargeInput")
 	startRaw("StartBlobFanOut", "blob-offloading/fanout", "BlobFanOut")
 	startRaw("StartBlobBytes", "blob-offloading/bytes", "BlobBytes")
 
@@ -158,6 +160,20 @@ func BlobGenerate(ctx *task.OrchestrationContext) (any, error) {
 		return nil, err
 	}
 	return len(generated), nil
+}
+
+// BlobLargeInput builds a large activity input itself, so the first blob write
+// happens when the worker offloads this orchestration's own turn.
+func BlobLargeInput(ctx *task.OrchestrationContext) (any, error) {
+	var request generateRequest
+	if err := ctx.GetInput(&request); err != nil {
+		return nil, err
+	}
+	var echoed string
+	if err := ctx.CallActivity("BlobAnyEcho", task.WithActivityInput(strings.Repeat("a", request.Size))).Await(&echoed); err != nil {
+		return nil, err
+	}
+	return len(echoed), nil
 }
 
 // BlobFanOut runs Count concurrent activities that each return Size characters.

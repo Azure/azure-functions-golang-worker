@@ -30,7 +30,9 @@ const integrationTestPattern = "^(TestHttpTriggerGet|" +
 	"TestServiceBusTopicTriggerMany|" +
 	"TestCosmosDBTriggerFires|" +
 	"TestSQLTriggerFiresOnChanges|" +
-	"TestDurableOrchestrations|TestDurableEntities|TestDurableMiddlewareOrdering)$"
+	"TestDurableOrchestrations|TestDurableEntities|TestDurableMiddlewareOrdering|" +
+	"TestDurableBlobOffloadingRoundTrip|TestDurableBlobOffloadingBoundaries|" +
+	"TestDurableBlobOffloadingDisabledControl)$"
 
 func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), suiteTimeout)

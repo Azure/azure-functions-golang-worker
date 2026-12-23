@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -39,6 +40,33 @@ type payloadReference struct {
 	Location string `json:"location"`
 	Size     int    `json:"size"`
 	SHA256   string `json:"sha256"`
+}
+
+// retryablePayloadError marks a payload store or resolver failure that a later
+// attempt can recover from, so the runners ask the host to retry the work item
+// instead of failing the instance. Everything else is permanent: malformed or
+// oversized payloads, references that cannot resolve, integrity failures,
+// unsupported references and cancellation.
+type retryablePayloadError struct{ err error }
+
+func (e retryablePayloadError) Error() string { return e.err.Error() }
+func (e retryablePayloadError) Unwrap() error { return e.err }
+
+func storageFailure(err error) error {
+	for _, permanent := range []error{
+		api.ErrLargePayloadTooLarge, api.ErrLargePayloadReference, api.ErrLargePayloadIntegrity,
+		api.ErrFeatureNotSupported, context.Canceled,
+	} {
+		if errors.Is(err, permanent) {
+			return err
+		}
+	}
+	return retryablePayloadError{err}
+}
+
+func isRetryablePayloadError(err error) bool {
+	var retryable retryablePayloadError
+	return errors.As(err, &retryable)
 }
 
 // Functions dispatch bypasses upstream's polling worker. Its scalar codec and
@@ -82,7 +110,7 @@ func transformPayload(ctx context.Context, options *api.LargePayloadOptions, val
 		}
 		raw, err := store.ResolveToken(ctx, value)
 		if err != nil {
-			return "", fmt.Errorf("resolve large payload token: %w", err)
+			return "", fmt.Errorf("resolve large payload token: %w", storageFailure(err))
 		}
 		if len(raw) > options.MaxPayloadBytes {
 			return "", api.ErrLargePayloadTooLarge
@@ -112,7 +140,7 @@ func transformPayload(ctx context.Context, options *api.LargePayloadOptions, val
 		}
 		raw, err := options.Resolver.Resolve(ctx, ref.Location)
 		if err != nil {
-			return "", fmt.Errorf("resolve large payload: %w", err)
+			return "", fmt.Errorf("resolve large payload: %w", storageFailure(err))
 		}
 		actual := sha256.Sum256(raw)
 		if len(raw) != ref.Size || subtle.ConstantTimeCompare(actual[:], expected) != 1 {
@@ -134,7 +162,7 @@ func transformPayload(ctx context.Context, options *api.LargePayloadOptions, val
 	if store != nil {
 		token, err := store.StoreToken(ctx, []byte(value))
 		if err != nil {
-			return "", fmt.Errorf("store large payload token: %w", err)
+			return "", fmt.Errorf("store large payload token: %w", storageFailure(err))
 		}
 		if strings.TrimSpace(token) == "" {
 			return "", fmt.Errorf("large payload store returned an empty token")
@@ -143,7 +171,7 @@ func transformPayload(ctx context.Context, options *api.LargePayloadOptions, val
 	}
 	location, err := options.Store.Store(ctx, []byte(value))
 	if err != nil {
-		return "", fmt.Errorf("store large payload: %w", err)
+		return "", fmt.Errorf("store large payload: %w", storageFailure(err))
 	}
 	if strings.TrimSpace(location) == "" {
 		return "", fmt.Errorf("large payload store returned an empty location")

@@ -122,10 +122,26 @@ All participating workers and management clients need access to the same blob
 store. The host's built-in HTTP status endpoint is not configured by this
 middleware and may expose reference envelopes. Use the configured Go client when hydrated
 management values are required. Blob lifecycle and retention are application
-responsibilities. Failed turns or retried writes can leave unreferenced blobs,
-so do not delete blobs that an active instance's history may still reference.
+responsibilities. Failed turns, retried writes and custom status values can leave
+unreferenced blobs, because a successful turn uploads a large custom status again
+even when it is unchanged. Keep custom status small, and do not delete blobs that
+an active instance's history may still reference.
 Do not perform blob I/O in orchestrator user code. The adapter hydrates before
 replay and externalizes actions after execution, outside deterministic replay.
+
+Temporary store failures, such as a network error or an unavailable service, do
+not fail the instance. When reading or writing a blob fails this way during an
+orchestration turn, or when reading one fails before an entity batch runs, the
+worker asks the host to abort and deliver the work again. Permanent errors still
+fail, including payloads over the cap, invalid or missing references and
+integrity failures. A custom store should return the `api.ErrLargePayload*`
+errors for failures that retrying cannot fix, because any other error is retried.
+Writing the results of an entity batch cannot be retried, since that would run the
+entity code again, so a failure there fails the invocation.
+
+Callers of the host's `raiseEvent` webhook must not send an object with the
+reserved `$durabletaskPayload` key. A malformed envelope fails the orchestration
+that receives the event.
 
 ## Requirements
 
