@@ -271,6 +271,7 @@ func offloadPayloadMessage(ctx context.Context, options *api.LargePayloadOptions
 	if readOnlyPayloads(ctx) {
 		return validatePayloadMessage(message)
 	}
+	startWriting(ctx)
 	return transformPayloadMessage(ctx, options, message, true)
 }
 
@@ -279,6 +280,7 @@ func offloadPayload(ctx context.Context, options *api.LargePayloadOptions, value
 	if readOnlyPayloads(ctx) {
 		return value, validateOutgoingPayload(value)
 	}
+	startWriting(ctx)
 	return transformPayload(ctx, options, value, true)
 }
 

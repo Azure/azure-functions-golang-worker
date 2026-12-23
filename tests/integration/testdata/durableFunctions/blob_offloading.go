@@ -144,7 +144,7 @@ func isPollRead(ctx context.Context) bool {
 }
 // errInjectedStorageFailure stands in for a temporary storage error, which the
 // middleware retries.
-var errInjectedStorageFailure = errors.New("injected temporary storage failure")
+var errInjectedStorageFailure = &azcore.ResponseError{StatusCode: http.StatusServiceUnavailable, ErrorCode: "InjectedStorageFailure"}
 
 func (s *blobPayloadStore) consumeFailure(armed *int) bool {
 	s.mu.Lock()

@@ -2,6 +2,7 @@ package durabletask
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -119,11 +120,33 @@ func (t *payloadTurn) finish() {
 	t.policy.worker.Release(held)
 }
 
+func (t *payloadTurn) expiry() time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.deadline
+}
+
+// startWriting gives the write-back of results its own storage deadline. The
+// invocation's user code runs between reading and writing and must not use it up.
+func startWriting(ctx context.Context) {
+	if turn := turnFrom(ctx); turn != nil {
+		turn.mu.Lock()
+		turn.deadline = time.Now().Add(turn.policy.timeout)
+		turn.mu.Unlock()
+	}
+}
+
+// withoutPayloadTurn detaches a nested management call from the invocation's
+// limits.
+func withoutPayloadTurn(ctx context.Context) context.Context {
+	return context.WithValue(ctx, payloadTurnKey{}, (*payloadTurn)(nil))
+}
+
 // storageContext applies the turn's storage deadline to store and resolver
 // calls without cancelling the invocation itself.
 func storageContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if turn := turnFrom(ctx); turn != nil {
-		return context.WithDeadline(ctx, turn.deadline)
+		return context.WithDeadline(ctx, turn.expiry())
 	}
 	return ctx, func() {}
 }
@@ -133,7 +156,7 @@ func stopScheduling(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if turn := turnFrom(ctx); turn != nil && !time.Now().Before(turn.deadline) {
+	if turn := turnFrom(ctx); turn != nil && !time.Now().Before(turn.expiry()) {
 		return context.DeadlineExceeded
 	}
 	return nil
@@ -158,29 +181,25 @@ func fetch(ctx context.Context, reserve int, read func(context.Context) ([]byte,
 	if err := turn.policy.worker.Acquire(ctx, int64(reserve)); err != nil {
 		return nil, err
 	}
+	// Whatever the invocation does not keep is released on every exit,
+	// including a panicking store.
+	unused := int64(reserve)
+	defer func() { turn.policy.worker.Release(unused) }()
 	raw, err := read(ctx)
 	if err != nil {
-		turn.policy.worker.Release(int64(reserve))
 		return nil, err
 	}
 	actual := int64(len(raw))
 	turn.mu.Lock()
-	total := turn.held + actual
-	over := total > turn.policy.maxTurnBytes
-	if !over {
-		turn.held += min(actual, int64(reserve))
-	}
-	turn.mu.Unlock()
-	if over {
-		turn.policy.worker.Release(int64(reserve))
+	defer turn.mu.Unlock()
+	if total := turn.held + actual; total > turn.policy.maxTurnBytes {
 		return nil, fmt.Errorf("%w: hydrating %d bytes would exceed the invocation limit of %d", api.ErrLargePayloadTooLarge, total, turn.policy.maxTurnBytes)
 	}
-	if extra := int64(reserve) - min(actual, int64(reserve)); extra > 0 {
-		turn.policy.worker.Release(extra)
-	}
+	kept := min(actual, int64(reserve))
+	turn.held += kept
+	unused = int64(reserve) - kept
 	return raw, nil
 }
-
 // storageFailure classifies a store or resolver error. Temporary failures
 // (throttling, server errors, timeouts, network faults) are marked retryable so
 // the runners ask the host to deliver the work again. Everything that cannot
@@ -200,6 +219,9 @@ func storageFailure(ctx context.Context, err error) error {
 	return retryablePayloadError{err}
 }
 
+// isTemporaryStorageError is an allowlist, because redelivering a failure that
+// cannot heal never ends. Unrecognized errors, such as corrupt compressed data,
+// a missing file or a rejected credential, are permanent.
 func isTemporaryStorageError(err error) bool {
 	for _, permanent := range []error{
 		api.ErrLargePayloadTooLarge, api.ErrLargePayloadReference, api.ErrLargePayloadIntegrity,
@@ -209,16 +231,20 @@ func isTemporaryStorageError(err error) bool {
 			return false
 		}
 	}
+	// Azure credential failures declare themselves as not worth retrying.
+	var nonRetriable interface{ NonRetriable() }
+	if errors.As(err, &nonRetriable) {
+		return false
+	}
 	var response *azcore.ResponseError
 	if errors.As(err, &response) {
 		return response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusTooManyRequests ||
 			response.StatusCode >= http.StatusInternalServerError
 	}
-	var network net.Error
-	if errors.As(err, &network) {
-		return true
+	var certificate *tls.CertificateVerificationError
+	if errors.As(err, &certificate) {
+		return false
 	}
-	// Azure credential failures declare themselves as not worth retrying.
-	var nonRetriable interface{ NonRetriable() }
-	return !errors.As(err, &nonRetriable)
+	var network net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &network)
 }

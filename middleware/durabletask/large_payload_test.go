@@ -1,13 +1,18 @@
 package durabletask
 
 import (
+	"compress/flate"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -907,7 +912,7 @@ func TestLargePayloadConfigurationValidationAndRegistrationOrder(t *testing.T) {
 }
 
 func TestStorageFailureClassification(t *testing.T) {
-	transient := errors.New("connection reset")
+	transient := temporaryError{"connection reset"}
 	for _, test := range []struct {
 		err       error
 		retryable bool
@@ -924,6 +929,10 @@ func TestStorageFailureClassification(t *testing.T) {
 		{&azcore.ResponseError{StatusCode: http.StatusForbidden}, false},
 		{&azcore.ResponseError{StatusCode: http.StatusNotFound}, false},
 		{nonRetriableError{}, false},
+		{errors.New("unrecognized failure"), false},
+		{fs.ErrNotExist, false},
+		{flate.CorruptInputError(3), false},
+		{&url.Error{Op: "Get", URL: "https://account.blob.core.windows.net", Err: &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}}, false},
 		{api.ErrLargePayloadTooLarge, false},
 		{api.ErrLargePayloadReference, false},
 		{api.ErrLargePayloadIntegrity, false},
@@ -940,6 +949,13 @@ func TestStorageFailureClassification(t *testing.T) {
 		}
 	}
 }
+
+// temporaryError is a transport failure that heals, as net.Error describes it.
+type temporaryError struct{ message string }
+
+func (e temporaryError) Error() string   { return e.message }
+func (temporaryError) Timeout() bool   { return false }
+func (temporaryError) Temporary() bool { return true }
 
 type nonRetriableError struct{}
 
@@ -963,7 +979,7 @@ func decodedResponseFlag(t *testing.T, encoded, message string, field protorefle
 // The host records any invocation error as a permanent instance failure but
 // retries a turn when the worker asks for history again.
 func TestLargePayloadOrchestrationRetriesOnlyTransientStorageFailures(t *testing.T) {
-	transient := errors.New("storage unavailable")
+	transient := temporaryError{"storage unavailable"}
 	options := memoryPayloadOptions(t)
 	token, err := transformPayload(t.Context(), options, `"a long application value"`, true)
 	if err != nil {
@@ -1020,7 +1036,7 @@ func TestLargePayloadOrchestrationRetriesOnlyTransientStorageFailures(t *testing
 }
 
 func TestLargePayloadEntityRetriesOnlyTransientReadFailures(t *testing.T) {
-	transient := errors.New("storage unavailable")
+	transient := temporaryError{"storage unavailable"}
 	options := memoryPayloadOptions(t)
 	token, err := transformPayload(t.Context(), options, `"a long application value"`, true)
 	if err != nil {
