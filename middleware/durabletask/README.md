@@ -86,9 +86,11 @@ than accidentally hydrated. A rejected orchestration or entity payload fails tha
 invocation rather than the individual task, so avoid the key in application data.
 Ordinary strings containing tokens or envelope JSON,
 and objects with the key nested beneath an application property, remain unchanged.
-Malformed recognized envelopes and unsupported versions fail explicitly when
-offloading is enabled. When it is disabled, only a genuine reference is
-recognized and fails, and other objects using the key stay application data.
+Malformed recognized envelopes and unsupported versions are errors when
+offloading is enabled, and an orchestration or entity turn that reads one is
+delivered again as described below. When it is disabled, only a genuine
+reference is recognized and fails, and other objects using the key stay
+application data.
 Reserved references fail when a compatible store is unavailable.
 Custom token stores use the same envelope for tokens recognized by their
 `IsLargePayloadToken` method, including opaque absolute URLs. Configure the same
@@ -144,8 +146,8 @@ writing its output fails the activity. A management client returns the error to
 its caller, as upstream's client does.
 
 Callers of the host's `raiseEvent` webhook must not send an object with the
-reserved `$durabletaskPayload` key. A malformed envelope fails the orchestration
-that receives the event.
+reserved `$durabletaskPayload` key. With offloading enabled, a malformed envelope
+is delivered again until the host gives up, so the orchestration stalls.
 
 Once offloading is enabled, turning it off or pointing it at a different store
 strands the references already in instance histories, and those instances fail.
