@@ -389,11 +389,11 @@ func TestLargePayloadRejectsInvalidUTF8BeforeOffloading(t *testing.T) {
 			t.Fatalf("threshold %d orchestration error = %v", threshold, err)
 		}
 
-		d.Entity("bad", func(ctx *task.EntityContext) (any, error) {
+		d.Entity("badentity", func(ctx *task.EntityContext) (any, error) {
 			return json.RawMessage(invalid), nil
 		})
 		batch := marshalEntityBatch(t, map[string]any{
-			"instanceId": "@bad@key",
+			"instanceId": "@badentity@key",
 			"operations": []any{map[string]any{"operation": "op", "requestId": "75c3c988-b119-46da-b267-6f1b9d7ac930"}},
 		})
 		if _, err := runEntityBatch(t.Context(), d.registry, batch, options); err == nil || !strings.Contains(err.Error(), "not valid UTF-8") {
@@ -534,7 +534,7 @@ func TestLargePayloadOrchestrationAndEntityAdapters(t *testing.T) {
 		t.Fatalf("orchestration output=%q want %q", got, value)
 	}
 
-	d.Entity("echo", func(ctx *task.EntityContext) (any, error) {
+	d.Entity("echoentity", func(ctx *task.EntityContext) (any, error) {
 		var input string
 		if err := ctx.GetInput(&input); err != nil {
 			return nil, err
@@ -556,7 +556,7 @@ func TestLargePayloadOrchestrationAndEntityAdapters(t *testing.T) {
 	state := token
 	for turn := 0; turn < 2; turn++ {
 		encoded := marshalEntityBatch(t, map[string]any{
-			"instanceId": "@echo@key", "entityState": state,
+			"instanceId": "@echoentity@key", "entityState": state,
 			"operations": []any{map[string]any{"operation": "echo", "requestId": "75c3c988-b119-46da-b267-6f1b9d7ac930", "input": token}},
 		})
 		result, err := runEntityBatch(t.Context(), d.registry, encoded, options)
