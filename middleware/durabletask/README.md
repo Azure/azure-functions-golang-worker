@@ -136,11 +136,13 @@ worker asks the host to abort and deliver the work again. Permanent errors still
 fail, including payloads over the cap, invalid or missing references and
 integrity failures. A custom store should return the `api.ErrLargePayload*`
 errors for failures that retrying cannot fix. A throttling (429), timeout, server
-(5xx) or network error is temporary, as is a timeout. Authentication,
-authorization (401 and 403), missing container or blob, invalid credential,
-certificate and corrupt data errors are lasting problems, so they fail the instance
-rather than being redelivered forever. Only the temporary classes above are
-redelivered. Any other error is permanent. Each storage error is logged with its
+(5xx), timeout or connection error is temporary, including one raised while
+acquiring a credential token. Authentication, authorization (401 and 403), missing
+container or blob, unknown host, invalid credential, certificate and corrupt data
+errors are lasting problems, so they fail the instance rather than being
+redelivered forever. Only the temporary classes above are redelivered. Any other
+error is permanent. A download cut off mid-body reports an unexpected end of data,
+which cannot be told from a truncated blob, so it is permanent too. Each storage error is logged with its
 `class`, `temporary` or `permanent`.
 Writing the results of an entity batch cannot be retried, since that would run the
 entity code again, so a failure there fails the invocation.
@@ -153,9 +155,9 @@ that receives the event.
 
 Every orchestration turn, entity batch and activity call has a storage budget,
 set with `WithLargePayloadLimits`. `TurnTimeout` (default 2 minutes, keep it
-below the host function timeout) bounds the blob I/O of the invocation, and no
+below half the host function timeout) bounds the blob I/O of the invocation, and no
 read starts after it expires. User code does not use it up. The deadline restarts
-when the results are written. `MaxTurnBytes` (default 64 MiB, at least
+when the results are written, so reading and writing each get a full `TurnTimeout`. `MaxTurnBytes` (default 64 MiB, at least
 `MaxPayloadBytes`) caps the bytes hydrated in one invocation, and exceeding it
 fails the invocation with `api.ErrLargePayloadTooLarge`. `MaxWorkerBytes`
 (default 256 MiB) caps the bytes held across concurrent invocations. A read

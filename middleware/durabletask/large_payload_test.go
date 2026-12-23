@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -929,6 +931,14 @@ func TestStorageFailureClassification(t *testing.T) {
 		{&azcore.ResponseError{StatusCode: http.StatusForbidden}, false},
 		{&azcore.ResponseError{StatusCode: http.StatusNotFound}, false},
 		{nonRetriableError{}, false},
+		{&net.OpError{Op: "read", Err: syscall.ECONNRESET}, true},
+		{&url.Error{Op: "Get", URL: "https://account.blob.core.windows.net", Err: &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}}, true},
+		{&net.DNSError{Err: "no such host", IsNotFound: true}, false},
+		{&url.Error{Op: "Get", URL: "account", Err: errors.New("unsupported protocol scheme")}, false},
+		{wrapNonRetriable{context.DeadlineExceeded}, true},
+		{wrapNonRetriable{&net.OpError{Op: "read", Err: syscall.ECONNRESET}}, true},
+		{wrapNonRetriable{&azcore.ResponseError{StatusCode: http.StatusServiceUnavailable}}, true},
+		{io.ErrUnexpectedEOF, false},
 		{errors.New("unrecognized failure"), false},
 		{fs.ErrNotExist, false},
 		{flate.CorruptInputError(3), false},
@@ -950,12 +960,19 @@ func TestStorageFailureClassification(t *testing.T) {
 	}
 }
 
-// temporaryError is a transport failure that heals, as net.Error describes it.
+// temporaryError is a timeout, a transport failure that heals.
 type temporaryError struct{ message string }
 
 func (e temporaryError) Error() string   { return e.message }
-func (temporaryError) Timeout() bool   { return false }
+func (temporaryError) Timeout() bool   { return true }
 func (temporaryError) Temporary() bool { return true }
+
+// wrapNonRetriable is how azcore reports every bearer token failure.
+type wrapNonRetriable struct{ cause error }
+
+func (e wrapNonRetriable) Error() string { return e.cause.Error() }
+func (e wrapNonRetriable) Unwrap() error { return e.cause }
+func (wrapNonRetriable) NonRetriable()     {}
 
 type nonRetriableError struct{}
 
