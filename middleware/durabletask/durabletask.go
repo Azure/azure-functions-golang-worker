@@ -359,9 +359,17 @@ const (
 // v itself otherwise.
 func workerOutput(v any) (outputKind, any) {
 	rv := reflect.ValueOf(v)
+	seen := make(map[uintptr]bool)
 	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
 		if rv.IsNil() {
 			return outputNone, v
+		}
+		if rv.Kind() == reflect.Pointer {
+			// Leave a cyclic value to encoding/json, which reports the cycle.
+			if seen[rv.Pointer()] {
+				break
+			}
+			seen[rv.Pointer()] = true
 		}
 		rv = rv.Elem()
 	}

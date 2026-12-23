@@ -9,9 +9,11 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+
 	"github.com/azure/azure-functions-golang-worker/sdk"
 	"github.com/microsoft/durabletask-go/api"
 	"github.com/microsoft/durabletask-go/payload"
@@ -395,6 +397,38 @@ func TestLargePayloadActivityByteSliceIgnoresElementMarshalers(t *testing.T) {
 }
 
 type namedBytes []byte
+
+// The worker leaves a cyclic result to encoding/json, which reports the
+// cycle, so the offload traversal must terminate rather than spin.
+func TestLargePayloadActivityCyclicResultTerminates(t *testing.T) {
+	var self any
+	self = &self
+	type node struct{ Next *node }
+	loop := &node{}
+	loop.Next = loop
+
+	done := make(chan error, 1)
+	go func() {
+		if kind, _ := workerOutput(self); kind != outputJSON {
+			done <- fmt.Errorf("cyclic interface output kind = %v, want JSON", kind)
+			return
+		}
+		options := memoryPayloadOptions(t)
+		options.ThresholdBytes = 128
+		d := Middleware(WithLargePayloads(options))
+		adapter := d.activityInputDecoder(func(context.Context) (any, error) { return loop, nil })
+		_, err := adapter(t.Context(), nil)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "cycle") {
+			t.Fatalf("error = %v, want cycle error", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("offload traversal of a cyclic result did not terminate")
+	}
+}
 
 func TestLargePayloadActivityRejectsInvalidUTF8Output(t *testing.T) {
 	options := memoryPayloadOptions(t)
