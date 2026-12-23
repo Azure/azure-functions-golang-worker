@@ -41,5 +41,5 @@ tokens. The test host explicitly uses the supplied connection string for its
 durable state store as well.
 Without the variable, payload offloading and its test-only endpoints are not
 registered. A test-only store can fail the next blob reads or writes on request,
-so the retry tests can check that a temporary storage error does not fail an
-instance.
+so the failure tests can check that a storage error fails the orchestration
+that hit it.

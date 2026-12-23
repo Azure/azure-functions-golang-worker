@@ -140,8 +140,9 @@ func isPollRead(ctx context.Context) bool {
 	polled, _ := ctx.Value(pollReadKey{}).(bool)
 	return polled
 }
-// errInjectedStorageFailure stands in for a temporary storage error, which the
-// middleware retries.
+// errInjectedStorageFailure stands in for a storage error that remains after the
+// Azure client's own retries. The injection bypasses those retries, and the
+// middleware does not retry it either.
 var errInjectedStorageFailure = &azcore.ResponseError{StatusCode: http.StatusServiceUnavailable, ErrorCode: "InjectedStorageFailure"}
 
 func (s *blobPayloadStore) consumeFailure(armed *int) bool {
