@@ -407,6 +407,31 @@ func TestLargePayloadActivityByteSliceIgnoresElementMarshalers(t *testing.T) {
 
 type namedBytes []byte
 
+// The worker sends nil and empty byte slices as the same empty bytes, so an
+// offloaded result must not tell them apart either.
+func TestLargePayloadActivityNilAndEmptyBytesStoreAlike(t *testing.T) {
+	options := memoryPayloadOptions(t)
+	options.ThresholdBytes = 1
+	d := Middleware(WithLargePayloads(options))
+	for name, value := range map[string]any{
+		"nil":       []byte(nil),
+		"empty":     []byte{},
+		"named nil": namedBytes(nil),
+		"ptr nil":   func() *[]byte { var b []byte; return &b }(),
+	} {
+		adapter := d.activityInputDecoder(func(context.Context) (any, error) { return value, nil })
+		out, err := adapter(t.Context(), nil)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		wire, _ := json.Marshal(out)
+		stored, err := transformPayload(t.Context(), options, string(wire), false)
+		if err != nil || stored != `""` {
+			t.Fatalf("%s: stored %q, want an empty byte string, error %v", name, stored, err)
+		}
+	}
+}
+
 // The worker leaves a cyclic result to encoding/json, which reports the
 // cycle, so the offload traversal must terminate rather than spin.
 func TestLargePayloadActivityCyclicResultTerminates(t *testing.T) {

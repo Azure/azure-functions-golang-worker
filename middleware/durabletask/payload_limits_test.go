@@ -14,7 +14,9 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/microsoft/durabletask-go/api"
+	"github.com/microsoft/durabletask-go/payload"
 	"github.com/microsoft/durabletask-go/task"
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -60,9 +62,10 @@ func TestPayloadPolicyValidation(t *testing.T) {
 		"negative worker":      {MaxWorkerBytes: -1},
 		"turn below payload":   {MaxTurnBytes: int64(options.MaxPayloadBytes) - 1},
 		"worker below turn":    {MaxTurnBytes: 2048, MaxWorkerBytes: 2047},
+		"worker without headroom": {MaxTurnBytes: 1024, MaxWorkerBytes: 1024},
 		"worker below payload": {MaxWorkerBytes: 1},
 	} {
-		if _, err := newPayloadPolicy(options, false, limits); name != "worker below payload" && err == nil {
+		if _, err := newPayloadPolicy(options, false, limits); err == nil {
 			t.Errorf("%s was accepted", name)
 		}
 	}
@@ -106,15 +109,20 @@ func TestPayloadTurnByteLimitIsPermanentAndExactlyInclusive(t *testing.T) {
 
 func TestPayloadWorkerBudgetWaitsUntilTurnDeadline(t *testing.T) {
 	options := memoryPayloadOptions(t)
-	held, waiting := offloaded(t, options, quoted(600)), offloaded(t, options, quoted(500))
+	held, waiting := offloaded(t, options, quoted(1000)), offloaded(t, options, quoted(100))
 	policy, err := newPayloadPolicy(options, false, LargePayloadLimits{
-		TurnTimeout: 150 * time.Millisecond, MaxTurnBytes: 1024, MaxWorkerBytes: 1024,
+		TurnTimeout: 150 * time.Millisecond, MaxTurnBytes: 1024, MaxWorkerBytes: 2048,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	first, finishFirst := policy.begin(t.Context())
 	if _, err := transformPayload(first, options, held, false); err != nil {
+		t.Fatal(err)
+	}
+	filler, finishFiller := policy.begin(t.Context())
+	defer finishFiller()
+	if _, err := transformPayload(filler, options, held, false); err != nil {
 		t.Fatal(err)
 	}
 	second, finishSecond := policy.begin(t.Context())
@@ -132,6 +140,46 @@ func TestPayloadWorkerBudgetWaitsUntilTurnDeadline(t *testing.T) {
 	defer finishThird()
 	if _, err := transformPayload(third, options, waiting, false); err != nil {
 		t.Fatalf("released capacity was not reusable: %v", err)
+	}
+}
+
+// Every native token read reserves MaxPayloadBytes because its size is unknown,
+// so an invocation must be able to read many tokens one after another within
+// the smallest accepted worker budget.
+func TestPayloadTokenReadsFitTheSmallestAcceptedWorkerBudget(t *testing.T) {
+	store := &urlPayloadStore{MemoryStore: payload.NewMemoryStore()}
+	options, err := api.NormalizeLargePayloadOptions(&api.LargePayloadOptions{
+		Store: store, Resolver: store, TokenStore: store, ThresholdBytes: 8, MaxPayloadBytes: 1024,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := newPayloadPolicy(options, false, LargePayloadLimits{
+		TurnTimeout: time.Minute, MaxTurnBytes: 1024, MaxWorkerBytes: 2048,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, finish := policy.begin(t.Context())
+	defer finish()
+	for i := range 8 {
+		token, err := store.StoreToken(ctx, []byte(quoted(100)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := transformPayload(ctx, options, token, false)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("token read %d: %v", i, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("token read %d waited for bytes its own invocation holds", i)
+		}
 	}
 }
 
@@ -182,7 +230,7 @@ func TestPayloadWorkerBytesReleasedWhenResolverPanics(t *testing.T) {
 	envelope := offloaded(t, options, quoted(100))
 	scenario := *options
 	scenario.Resolver = scriptedResolver{func(context.Context, string) ([]byte, error) { panic("resolver bug") }}
-	policy, err := newPayloadPolicy(options, false, LargePayloadLimits{MaxTurnBytes: 2048, MaxWorkerBytes: 2048})
+	policy, err := newPayloadPolicy(options, false, LargePayloadLimits{MaxTurnBytes: 2048, MaxWorkerBytes: 3072})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +240,7 @@ func TestPayloadWorkerBytesReleasedWhenResolverPanics(t *testing.T) {
 		defer func() { _ = recover() }()
 		_, _ = transformPayload(ctx, &scenario, envelope, false)
 	}()
-	if !policy.worker.TryAcquire(2048) {
+	if !policy.worker.TryAcquire(3072) {
 		t.Fatal("a panicking resolver kept its reservation")
 	}
 }
@@ -495,5 +543,61 @@ func TestNilActivityOutputIsUnchangedByOffloading(t *testing.T) {
 				t.Fatalf("output without offloading %#v, with offloading %#v", outputs[0], outputs[1])
 			}
 		})
+	}
+}
+
+type queryConnection struct{ states []map[string]any }
+
+func (c queryConnection) Invoke(_ context.Context, _ string, _, reply any, _ ...grpc.CallOption) error {
+	raw, err := json.Marshal(map[string]any{"orchestrationState": c.states})
+	if err != nil {
+		return err
+	}
+	return protojson.Unmarshal(raw, reply.(proto.Message))
+}
+
+func (queryConnection) NewStream(context.Context, *grpc.StreamDesc, string, ...grpc.CallOption) (grpc.ClientStream, error) {
+	return nil, errors.New("stream not expected")
+}
+
+// Upstream filters query results by tag after receiving them, so a read-only
+// client must not read the payloads of instances the filter excludes.
+func TestReadOnlyQueryHydratesOnlyTheMatchingInstances(t *testing.T) {
+	options := memoryPayloadOptions(t)
+	var reads atomic.Int32
+	scenario := *options
+	scenario.Resolver = scriptedResolver{func(ctx context.Context, location string) ([]byte, error) {
+		reads.Add(1)
+		return options.Resolver.Resolve(ctx, location)
+	}}
+	state := func(id, tag, input, output string) map[string]any {
+		return map[string]any{
+			"instanceId": id, "name": "echo", "tags": map[string]string{"env": tag},
+			"createdTimestamp": "2026-01-01T00:00:00Z", "lastUpdatedTimestamp": "2026-01-01T00:00:00Z",
+			"input": input, "output": output,
+		}
+	}
+	matching, excluded := quoted(200), quoted(300)
+	client := NewClient(queryConnection{states: []map[string]any{
+		state("keep", "prod", `"small"`, offloaded(t, options, matching)),
+		state("skip", "dev", offloaded(t, options, excluded), offloaded(t, options, excluded)),
+	}}, WithClientLargePayloadReads(&scenario))
+
+	result, err := client.QueryInstances(t.Context(), api.OrchestrationQuery{Tags: map[string]string{"env": "prod"}})
+	if err != nil || len(result.Orchestrations) != 1 {
+		t.Fatalf("query = %+v, %v", result, err)
+	}
+	if got := result.Orchestrations[0]; got.SerializedInput != `"small"` || got.SerializedOutput != matching {
+		t.Fatalf("matching instance = %+v", got)
+	}
+	if reads.Load() != 1 {
+		t.Fatalf("read %d payloads, want only the matching instance's", reads.Load())
+	}
+
+	failing := scenario
+	failing.Resolver = scriptedResolver{func(context.Context, string) ([]byte, error) { return nil, errors.New("resolver down") }}
+	client = NewClient(client.connection, WithClientLargePayloadReads(&failing))
+	if _, err := client.QueryInstances(t.Context(), api.OrchestrationQuery{Tags: map[string]string{"env": "prod"}}); err == nil {
+		t.Fatal("an unreadable matching payload was ignored")
 	}
 }

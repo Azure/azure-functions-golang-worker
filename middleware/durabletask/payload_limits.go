@@ -37,8 +37,8 @@ type LargePayloadLimits struct {
 	MaxTurnBytes int64
 	// MaxWorkerBytes caps the decoded bytes held by all concurrent invocations
 	// of this worker. Invocations wait for capacity until their turn deadline.
-	// It must be at least MaxTurnBytes. The default is 256 MiB, or MaxTurnBytes
-	// if that is larger.
+	// It must be at least MaxTurnBytes plus MaxPayloadBytes. The default is
+	// 256 MiB, or that sum if it is larger.
 	MaxWorkerBytes int64
 }
 
@@ -76,10 +76,13 @@ func newPayloadPolicy(options *api.LargePayloadOptions, readOnly bool, limits La
 	}
 	workerBytes := limits.MaxWorkerBytes
 	if workerBytes == 0 {
-		workerBytes = max(defaultPayloadWorkerBytes, policy.maxTurnBytes)
+		workerBytes = max(defaultPayloadWorkerBytes, policy.maxTurnBytes+maxPayload)
 	}
-	if workerBytes < policy.maxTurnBytes {
-		return nil, fmt.Errorf("MaxWorkerBytes %d is below MaxTurnBytes %d", workerBytes, policy.maxTurnBytes)
+	// A native token's size is unknown until it is read, so each read reserves
+	// MaxPayloadBytes. Without that headroom beyond what one invocation can hold,
+	// a lone invocation could wait for its own bytes.
+	if workerBytes < policy.maxTurnBytes+maxPayload {
+		return nil, fmt.Errorf("MaxWorkerBytes %d is below MaxTurnBytes %d plus MaxPayloadBytes %d", workerBytes, policy.maxTurnBytes, maxPayload)
 	}
 	policy.worker = semaphore.NewWeighted(workerBytes)
 	return policy, nil

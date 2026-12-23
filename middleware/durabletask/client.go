@@ -12,6 +12,7 @@ import (
 	"github.com/microsoft/durabletask-go/api"
 	dtclient "github.com/microsoft/durabletask-go/client"
 	"github.com/microsoft/durabletask-go/task"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/proto"
@@ -166,6 +167,36 @@ func (c *Client) SignalEntity(ctx context.Context, id api.EntityID, name string,
 		opts = append(append([]api.SignalEntityOptions(nil), opts...), payloadValidationOption(api.WithRawSignalInput("")))
 	}
 	return c.TaskHubGrpcClient.SignalEntity(ctx, id, name, opts...)
+}
+
+// QueryInstances hydrates the matching instances of a read-only client. The
+// transport cannot do it, because upstream filters by tag after the response
+// arrives and an excluded instance must not be read.
+func (c *Client) QueryInstances(ctx context.Context, query api.OrchestrationQuery) (*api.OrchestrationQueryResult, error) {
+	result, err := c.TaskHubGrpcClient.QueryInstances(ctx, query)
+	if err != nil || !c.payloadReadOnly || result == nil {
+		return result, err
+	}
+	ctx = withoutPayloadTurn(ctx)
+	var group errgroup.Group
+	group.SetLimit(maxConcurrentPayloadOperations)
+	for _, metadata := range result.Orchestrations {
+		for _, value := range []*string{&metadata.SerializedInput, &metadata.SerializedOutput, &metadata.SerializedCustomStatus} {
+			group.Go(func() (err error) {
+				defer func() {
+					if r := recover(); r != nil {
+						err = fmt.Errorf("durabletask: payload store panic: %v", r)
+					}
+				}()
+				*value, err = transformPayload(ctx, c.largePayloads, *value, false)
+				return err
+			})
+		}
+	}
+	if err := group.Wait(); err != nil {
+		return nil, fmt.Errorf("failed to hydrate orchestration query result: %w", err)
+	}
+	return result, nil
 }
 
 // Dial connects to a Durable Task gRPC endpoint and returns a [Client] that

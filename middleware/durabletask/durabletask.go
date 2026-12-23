@@ -403,7 +403,11 @@ func workerOutput(v any) (outputKind, any) {
 	case t.Kind() == reflect.String && t != reflect.TypeFor[json.Number]():
 		return outputText, rv.String()
 	case t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8:
-		return outputBytes, rv.Bytes()
+		// The worker sends nil and empty slices as the same empty bytes.
+		if b := rv.Bytes(); b != nil {
+			return outputBytes, b
+		}
+		return outputBytes, []byte{}
 	}
 	return outputJSON, v
 }
