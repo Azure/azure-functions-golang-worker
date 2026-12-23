@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 
 	"github.com/microsoft/durabletask-go/api"
 	"github.com/microsoft/durabletask-go/task"
@@ -41,14 +42,11 @@ const fieldRequiresHistory = 7
 type orchestrationRunner struct {
 	registry      *task.TaskRegistry
 	largePayloads *api.LargePayloadOptions
-	payloads      *payloadPolicy
 }
 
 // loadAndRun decodes encodedRequest (a base64 OrchestratorRequest), replays
 // the orchestrator, and returns the base64-encoded OrchestratorResponse.
 func (r *orchestrationRunner) loadAndRun(ctx context.Context, encodedRequest string) (string, error) {
-	ctx, finish := r.payloads.begin(ctx)
-	defer finish()
 	reqBytes, err := base64.StdEncoding.DecodeString(encodedRequest)
 	if err != nil {
 		return "", fmt.Errorf("durabletask: decode base64 request: %w", err)
@@ -70,7 +68,9 @@ func (r *orchestrationRunner) loadAndRun(ctx context.Context, encodedRequest str
 		r.largePayloads,
 	)
 	if err != nil {
-		if isRetryablePayloadError(err) {
+		if isPayloadError(err) {
+			slog.ErrorContext(ctx, "durabletask: payload hydration failed, asking the host to retry the orchestration turn",
+				"instanceId", instanceID, "error", err)
 			return retryOrchestratorTurn(instanceID), nil
 		}
 		return "", fmt.Errorf("durabletask: execute orchestrator: %w", err)
@@ -78,8 +78,10 @@ func (r *orchestrationRunner) loadAndRun(ctx context.Context, encodedRequest str
 
 	assignSubOrchestrationIDs(instanceID, results)
 	if results != nil && results.Response != nil {
-		if err := offloadPayloadMessage(ctx, r.largePayloads, results.Response.ProtoReflect()); err != nil {
-			if isRetryablePayloadError(err) {
+		if err := transformPayloadMessage(ctx, r.largePayloads, results.Response.ProtoReflect(), true); err != nil {
+			if isPayloadError(err) {
+				slog.ErrorContext(ctx, "durabletask: payload offload failed, asking the host to retry the orchestration turn",
+					"instanceId", instanceID, "error", err)
 				return retryOrchestratorTurn(instanceID), nil
 			}
 			return "", fmt.Errorf("durabletask: offload orchestrator response: %w", err)

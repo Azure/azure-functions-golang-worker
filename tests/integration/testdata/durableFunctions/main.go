@@ -664,11 +664,7 @@ func main() {
 		panic(err)
 	}
 	if payloadStore != nil {
-		payloadOption := durabletask.WithLargePayloads
-		if os.Getenv(blobPayloadReadOnlyEnv) != "" {
-			payloadOption = durabletask.WithLargePayloadReads
-		}
-		durable = durabletask.Middleware(payloadOption(payloadStore.options))
+		durable = durabletask.Middleware(durabletask.WithLargePayloads(payloadStore.options))
 		registerBlobOffloading(app, durable, payloadStore)
 	} else if os.Getenv(blobPayloadControlEnv) != "" {
 		// Same functions with offloading disabled, to compare against the opt-in path.

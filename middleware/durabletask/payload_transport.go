@@ -112,13 +112,10 @@ func unwrapPayloadReference(value string, store api.LargePayloadTokenStore, stri
 // payloadConnection adapts only protobuf application-payload fields. Upstream
 // management methods retain ownership of serialization, offloading, hydration
 // and their errors. The borrowed underlying connection is never closed here.
-// With readOptions set, upstream offloading is off and this adapter instead
-// resolves references in responses, leaving new payloads inline.
 type functionsPayloadConnection struct {
 	grpc.ClientConnInterface
-	tokenStore  api.LargePayloadTokenStore
-	strict      bool
-	readOptions *api.LargePayloadOptions
+	tokenStore api.LargePayloadTokenStore
+	strict     bool
 }
 
 func (c functionsPayloadConnection) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
@@ -126,15 +123,9 @@ func (c functionsPayloadConnection) Invoke(ctx context.Context, method string, a
 	if !ok {
 		return fmt.Errorf("durabletask: management request %T is not protobuf", args)
 	}
-	if c.readOptions != nil {
-		if err := validatePayloadMessage(request.ProtoReflect()); err != nil {
-			return err
-		}
-	} else {
-		request = proto.Clone(request)
-		if err := transformPayloadWireMessage(request.ProtoReflect(), true, c.tokenStore, c.strict); err != nil {
-			return err
-		}
+	request = proto.Clone(request)
+	if err := transformPayloadWireMessage(request.ProtoReflect(), true, c.tokenStore, c.strict); err != nil {
+		return err
 	}
 	if err := c.ClientConnInterface.Invoke(ctx, method, request, reply, opts...); err != nil {
 		return err
@@ -143,7 +134,7 @@ func (c functionsPayloadConnection) Invoke(ctx context.Context, method string, a
 	if !ok {
 		return fmt.Errorf("durabletask: management response %T is not protobuf", reply)
 	}
-	return c.receive(ctx, response)
+	return c.receive(response)
 }
 
 func (c functionsPayloadConnection) NewStream(ctx context.Context, desc *grpc.StreamDesc, method string, opts ...grpc.CallOption) (grpc.ClientStream, error) {
@@ -155,15 +146,7 @@ func (c functionsPayloadConnection) NewStream(ctx context.Context, desc *grpc.St
 }
 
 // receive converts the application payloads of an incoming message.
-func (c functionsPayloadConnection) receive(ctx context.Context, response proto.Message) error {
-	// Upstream filters query results by tag after receiving them. Leaving these
-	// untouched lets Client.QueryInstances hydrate only the matches.
-	if c.readOptions != nil {
-		if response.ProtoReflect().Descriptor().Name() == "QueryInstancesResponse" {
-			return nil
-		}
-		return transformPayloadMessage(withoutPayloadTurn(ctx), c.readOptions, response.ProtoReflect(), false)
-	}
+func (c functionsPayloadConnection) receive(response proto.Message) error {
 	return transformPayloadWireMessage(response.ProtoReflect(), false, c.tokenStore, c.strict)
 }
 
@@ -173,16 +156,6 @@ type functionsPayloadStream struct {
 }
 
 func (s functionsPayloadStream) SendMsg(message any) error {
-	if s.connection.readOptions != nil {
-		request, ok := message.(proto.Message)
-		if !ok {
-			return fmt.Errorf("durabletask: streamed management request %T is not protobuf", message)
-		}
-		if err := validatePayloadMessage(request.ProtoReflect()); err != nil {
-			return err
-		}
-		return s.ClientStream.SendMsg(message)
-	}
 	request, ok := message.(proto.Message)
 	if !ok {
 		return fmt.Errorf("durabletask: streamed management request %T is not protobuf", message)
@@ -202,7 +175,7 @@ func (s functionsPayloadStream) RecvMsg(message any) error {
 	if !ok {
 		return fmt.Errorf("durabletask: streamed management response %T is not protobuf", message)
 	}
-	return s.connection.receive(s.ClientStream.Context(), response)
+	return s.connection.receive(response)
 }
 
 func transformPayloadWireMessage(message protoreflect.Message, outgoing bool, store api.LargePayloadTokenStore, strict bool) error {

@@ -1,22 +1,13 @@
 package durabletask
 
 import (
-	"compress/flate"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
-	"net"
-	"net/http"
-	"net/url"
 	"reflect"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -143,11 +134,12 @@ func TestLargePayloadReferenceFailuresAndCancellation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	for _, externalize := range []bool{false, true} {
-		if _, err := transformPayload(ctx, options, token, externalize); !errors.Is(err, context.Canceled) {
-			t.Fatalf("cancellation: %v", err)
-		}
+	// The context reaches the store, which owns honoring it.
+	options.Resolver = canceledResolver{}
+	if _, err := transformPayload(ctx, options, token, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation: %v", err)
 	}
+	options = memoryPayloadOptions(t)
 	for _, value := range []string{
 		"durabletask-payload:v1:!",
 		"durabletask-payload:v1:" + base64.RawURLEncoding.EncodeToString([]byte("{")),
@@ -186,6 +178,10 @@ func TestLargePayloadReferenceFailuresAndCancellation(t *testing.T) {
 		}
 	}
 }
+
+type canceledResolver struct{}
+
+func (canceledResolver) Resolve(ctx context.Context, _ string) ([]byte, error) { return nil, ctx.Err() }
 
 func referenceToken(t *testing.T, ref payloadReference) string {
 	t.Helper()
@@ -938,72 +934,6 @@ func TestLargePayloadConfigurationValidationAndRegistrationOrder(t *testing.T) {
 	}
 }
 
-func TestStorageFailureClassification(t *testing.T) {
-	transient := temporaryError{"connection reset"}
-	for _, test := range []struct {
-		err       error
-		retryable bool
-	}{
-		{transient, true},
-		{fmt.Errorf("download: %w", transient), true},
-		{context.DeadlineExceeded, true},
-		{&net.DNSError{Err: "no such host", IsTemporary: true}, true},
-		{&azcore.ResponseError{StatusCode: http.StatusRequestTimeout}, true},
-		{&azcore.ResponseError{StatusCode: http.StatusTooManyRequests}, true},
-		{&azcore.ResponseError{StatusCode: http.StatusInternalServerError}, true},
-		{&azcore.ResponseError{StatusCode: http.StatusServiceUnavailable}, true},
-		{&azcore.ResponseError{StatusCode: http.StatusUnauthorized}, false},
-		{&azcore.ResponseError{StatusCode: http.StatusForbidden}, false},
-		{&azcore.ResponseError{StatusCode: http.StatusNotFound}, false},
-		{nonRetriableError{}, false},
-		{&net.OpError{Op: "read", Err: syscall.ECONNRESET}, true},
-		{&url.Error{Op: "Get", URL: "https://account.blob.core.windows.net", Err: &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}}, true},
-		{&net.DNSError{Err: "no such host", IsNotFound: true}, false},
-		{&url.Error{Op: "Get", URL: "account", Err: errors.New("unsupported protocol scheme")}, false},
-		{wrapNonRetriable{context.DeadlineExceeded}, true},
-		{wrapNonRetriable{&net.OpError{Op: "read", Err: syscall.ECONNRESET}}, true},
-		{wrapNonRetriable{&azcore.ResponseError{StatusCode: http.StatusServiceUnavailable}}, true},
-		{io.ErrUnexpectedEOF, false},
-		{errors.New("unrecognized failure"), false},
-		{fs.ErrNotExist, false},
-		{flate.CorruptInputError(3), false},
-		{&url.Error{Op: "Get", URL: "https://account.blob.core.windows.net", Err: &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}}, false},
-		{api.ErrLargePayloadTooLarge, false},
-		{api.ErrLargePayloadReference, false},
-		{api.ErrLargePayloadIntegrity, false},
-		{api.ErrFeatureNotSupported, false},
-		{context.Canceled, false},
-		{fmt.Errorf("wrapped: %w", api.ErrLargePayloadReference), false},
-	} {
-		wrapped := fmt.Errorf("field: %w", storageFailure(t.Context(), test.err))
-		if got := isRetryablePayloadError(wrapped); got != test.retryable {
-			t.Errorf("%v: retryable=%t want %t", test.err, got, test.retryable)
-		}
-		if !errors.Is(wrapped, test.err) {
-			t.Errorf("%v: original error lost", test.err)
-		}
-	}
-}
-
-// temporaryError is a timeout, a transport failure that heals.
-type temporaryError struct{ message string }
-
-func (e temporaryError) Error() string   { return e.message }
-func (temporaryError) Timeout() bool   { return true }
-func (temporaryError) Temporary() bool { return true }
-
-// wrapNonRetriable is how azcore reports every bearer token failure.
-type wrapNonRetriable struct{ cause error }
-
-func (e wrapNonRetriable) Error() string { return e.cause.Error() }
-func (e wrapNonRetriable) Unwrap() error { return e.cause }
-func (wrapNonRetriable) NonRetriable()     {}
-
-type nonRetriableError struct{}
-
-func (nonRetriableError) Error() string { return "invalid credential" }
-func (nonRetriableError) NonRetriable() {}
-
 func decodedResponseFlag(t *testing.T, encoded, message string, field protoreflect.Name) bool {
 	t.Helper()
 	raw, err := base64.StdEncoding.DecodeString(encoded)
@@ -1019,27 +949,28 @@ func decodedResponseFlag(t *testing.T, encoded, message string, field protorefle
 }
 
 // The host records any invocation error as a permanent instance failure but
-// retries a turn when the worker asks for history again.
-func TestLargePayloadOrchestrationRetriesOnlyTransientStorageFailures(t *testing.T) {
-	transient := temporaryError{"storage unavailable"}
+// retries a turn when the worker asks for history again. Like durabletask-go's
+// worker, any payload failure asks for a retry, and other failures stay permanent.
+func TestLargePayloadOrchestrationRetriesPayloadFailures(t *testing.T) {
 	options := memoryPayloadOptions(t)
 	token, err := transformPayload(t.Context(), options, `"a long application value"`, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, test := range []struct {
-		name      string
-		input     string
-		output    string
-		resolver  api.LargePayloadResolver
-		store     api.LargePayloadStore
-		retryable bool
-		want      error
+		name     string
+		input    string
+		output   string
+		resolver api.LargePayloadResolver
+		store    api.LargePayloadStore
 	}{
-		{name: "read failure", input: token, resolver: failingPayloadStore{resolveErr: transient}, retryable: true},
-		{name: "write failure", output: strings.Repeat("x", 64), store: failingPayloadStore{storeErr: transient}, retryable: true},
-		{name: "missing blob", input: token, resolver: failingPayloadStore{resolveErr: api.ErrLargePayloadReference}, want: api.ErrLargePayloadReference},
-		{name: "oversized output", output: strings.Repeat("x", 2048), want: api.ErrLargePayloadTooLarge},
+		{name: "read failure", input: token, resolver: failingPayloadStore{resolveErr: errors.New("storage unavailable")}},
+		{name: "missing blob", input: token, resolver: failingPayloadStore{resolveErr: api.ErrLargePayloadReference}},
+		{name: "corrupt blob", input: token, resolver: scriptedResolver{func(context.Context, string) ([]byte, error) {
+			return []byte(`"another value that does not match"`), nil
+		}}},
+		{name: "write failure", output: strings.Repeat("x", 64), store: failingPayloadStore{storeErr: errors.New("storage unavailable")}},
+		{name: "oversized output", output: strings.Repeat("x", 2048)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			scenario := *options
@@ -1061,14 +992,8 @@ func TestLargePayloadOrchestrationRetriesOnlyTransientStorageFailures(t *testing
 				orchestratorStartedEvent(t), executionStartedEvent(t, "instance", "flow", input),
 			}))
 			result, err := d.runner.loadAndRun(t.Context(), encoded)
-			if !test.retryable {
-				if !errors.Is(err, test.want) {
-					t.Fatalf("error = %v, want %v", err, test.want)
-				}
-				return
-			}
 			if err != nil {
-				t.Fatalf("transient failure became an invocation error: %v", err)
+				t.Fatalf("payload failure became an invocation error: %v", err)
 			}
 			if !decodedResponseFlag(t, result, "OrchestratorResponse", "requiresHistory") {
 				t.Fatal("response does not ask the host to retry the turn")
@@ -1077,8 +1002,34 @@ func TestLargePayloadOrchestrationRetriesOnlyTransientStorageFailures(t *testing
 	}
 }
 
-func TestLargePayloadEntityRetriesOnlyTransientReadFailures(t *testing.T) {
-	transient := temporaryError{"storage unavailable"}
+// Failures that are not about payloads cannot be fixed by delivering the turn
+// again, and neither can a reference found while offloading is disabled.
+func TestLargePayloadOrchestrationKeepsOtherFailuresPermanent(t *testing.T) {
+	options := memoryPayloadOptions(t)
+	reference := offloaded(t, options, quoted(100))
+	d := Middleware(WithLargePayloads(options))
+	d.Orchestrator("flow", func(*task.OrchestrationContext) (any, error) { return nil, nil })
+	if _, err := d.runner.loadAndRun(t.Context(), "not base64"); err == nil {
+		t.Fatal("undecodable request did not fail")
+	}
+	noHistory := base64.StdEncoding.EncodeToString(encodeOrchestratorRequest("instance", nil, nil))
+	if _, err := d.runner.loadAndRun(t.Context(), noHistory); err == nil {
+		t.Fatal("request without history did not fail")
+	}
+
+	disabled := Middleware()
+	disabled.Orchestrator("flow", func(*task.OrchestrationContext) (any, error) { return nil, nil })
+	encoded := base64.StdEncoding.EncodeToString(encodeOrchestratorRequest("instance", nil, [][]byte{
+		orchestratorStartedEvent(t), executionStartedEvent(t, "instance", "flow", reference),
+	}))
+	if _, err := disabled.runner.loadAndRun(t.Context(), encoded); !errors.Is(err, api.ErrFeatureNotSupported) &&
+		!errors.Is(err, api.ErrLargePayloadReference) {
+		t.Fatalf("reference with offloading disabled = %v", err)
+	}
+}
+
+func TestLargePayloadEntityRetriesReadFailures(t *testing.T) {
+	transient := errors.New("storage unavailable")
 	options := memoryPayloadOptions(t)
 	token, err := transformPayload(t.Context(), options, `"a long application value"`, true)
 	if err != nil {
@@ -1099,17 +1050,13 @@ func TestLargePayloadEntityRetriesOnlyTransientReadFailures(t *testing.T) {
 		return result, calls, err
 	}
 
-	read := *options
-	read.Resolver = failingPayloadStore{resolveErr: transient}
-	result, calls, err := run(read, token)
-	if err != nil || calls != 0 || !decodedResponseFlag(t, result, "EntityBatchResult", "requiresState") {
-		t.Fatalf("read failure: err=%v calls=%d", err, calls)
-	}
-
-	missing := *options
-	missing.Resolver = failingPayloadStore{resolveErr: api.ErrLargePayloadReference}
-	if _, _, err := run(missing, token); !errors.Is(err, api.ErrLargePayloadReference) {
-		t.Fatalf("missing blob: %v", err)
+	for name, resolveErr := range map[string]error{"read failure": transient, "missing blob": api.ErrLargePayloadReference} {
+		scenario := *options
+		scenario.Resolver = failingPayloadStore{resolveErr: resolveErr}
+		result, calls, err := run(scenario, token)
+		if err != nil || calls != 0 || !decodedResponseFlag(t, result, "EntityBatchResult", "requiresState") {
+			t.Fatalf("%s: err=%v calls=%d", name, err, calls)
+		}
 	}
 
 	// Entity code has already run, so retrying the batch would run it again.

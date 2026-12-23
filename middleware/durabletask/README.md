@@ -129,59 +129,30 @@ an active instance's history may still reference.
 Do not perform blob I/O in orchestrator user code. The adapter hydrates before
 replay and externalizes actions after execution, outside deterministic replay.
 
-Temporary store failures, such as a network error or an unavailable service, do
-not fail the instance. When reading or writing a blob fails this way during an
-orchestration turn, or when reading one fails before an entity batch runs, the
-worker asks the host to abort and deliver the work again. Permanent errors still
-fail, including payloads over the cap, invalid or missing references and
-integrity failures. A custom store should return the `api.ErrLargePayload*`
-errors for failures that retrying cannot fix. A throttling (429), timeout, server
-(5xx), timeout or connection error is temporary, including one raised while
-acquiring a credential token. Authentication, authorization (401 and 403), missing
-container or blob, unknown host, invalid credential, certificate and corrupt data
-errors are lasting problems, so they fail the instance rather than being
-redelivered forever. Only the temporary classes above are redelivered. Any other
-error is permanent. A download cut off mid-body reports an unexpected end of data,
-which cannot be told from a truncated blob, so it is permanent too. Each storage error is logged with its
-`class`, `temporary` or `permanent`.
+When reading or writing a blob fails during an orchestration turn, or when
+reading one fails before an entity batch runs, the worker asks the host to abort
+and deliver the work again, and the host retries with backoff. This matches
+durabletask-go, whose worker abandons the work item on any such error. The error
+is logged. A payload that can never be read, such as a deleted blob or a failed
+integrity check, is therefore delivered again until the host gives up, so fix or
+restore the blob. Payloads the worker refuses to send, such as invalid UTF-8 or a
+reserved `$durabletaskPayload` key in an output, fail the invocation instead.
 Writing the results of an entity batch cannot be retried, since that would run the
-entity code again, so a failure there fails the invocation.
+entity code again, so a failure there fails the invocation. An activity has no way
+to ask the host for another delivery, so a blob failure while reading its input or
+writing its output fails the activity. A management client returns the error to
+its caller, as upstream's client does.
 
 Callers of the host's `raiseEvent` webhook must not send an object with the
 reserved `$durabletaskPayload` key. A malformed envelope fails the orchestration
 that receives the event.
 
-### Limits
-
-Every orchestration turn, entity batch and activity call has a storage budget,
-set with `WithLargePayloadLimits`. `TurnTimeout` (default 2 minutes, keep it
-below half the host function timeout) bounds the blob I/O of the invocation, and no
-read starts after it expires. User code does not use it up. The deadline restarts
-when the results are written, so reading and writing each get a full `TurnTimeout`. `MaxTurnBytes` (default 64 MiB, at least
-`MaxPayloadBytes`) caps the bytes hydrated in one invocation, and exceeding it
-fails the invocation with `api.ErrLargePayloadTooLarge`. `MaxWorkerBytes`
-(default 256 MiB, at least MaxTurnBytes plus MaxPayloadBytes so one invocation can always read) caps the bytes held across concurrent invocations. A read
-waits for capacity until the turn deadline. Then an orchestration turn or entity
-batch is delivered again, and an activity call fails with the timeout. An invocation
-keeps the bytes it hydrated until it finishes while it waits for more, so many large
-turns at once, for example five turns of about 51 MiB against the default 256 MiB,
-can stall one another until the deadline and then be delivered again. Size
-`MaxWorkerBytes` for the expected concurrency.
-A read reserves the payload size, or `MaxPayloadBytes` for tokens with no known
-size. Orchestration replay does not hydrate the inputs of past scheduled
-activities and sub-orchestrations, because replay matches them by name and
-version only. A history containing a rewind hydrates everything. Management
-clients are outside these limits, including one taken from the context of a function.
-
-### Rolling out
-
-`WithLargePayloadReads(options)` resolves existing references but never writes
-new ones. Payloads stay inline, and reserved envelopes are still rejected.
-`WithClientLargePayloadReads` does the same for a client. To turn offloading on,
-first deploy every worker and client with `WithLargePayloadReads`, then switch
-to `WithLargePayloads`. To turn writes off safely, switch back to
-`WithLargePayloadReads` and keep it until no history references a blob. Removing
-the options while references exist makes those instances fail.
+Once offloading is enabled, turning it off or pointing it at a different store
+strands the references already in instance histories, and those instances fail.
+Upstream behaves the same way. Orchestration replay does not hydrate the inputs
+of past scheduled activities and sub-orchestrations, because replay matches them
+by name and version only. A history containing a rewind hydrates everything. At
+most eight blob requests run at once for one message.
 
 ## Requirements
 

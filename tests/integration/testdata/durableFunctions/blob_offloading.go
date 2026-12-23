@@ -26,8 +26,6 @@ const (
 	blobPayloadAccessTokenEnv      = "DURABLE_TEST_BLOB_ACCESS_TOKEN"
 	// blobPayloadControlEnv registers the same functions with offloading disabled.
 	blobPayloadControlEnv = "DURABLE_TEST_BLOB_CONTROL"
-	// blobPayloadReadOnlyEnv resolves references without offloading new payloads.
-	blobPayloadReadOnlyEnv = "DURABLE_TEST_BLOB_READ_ONLY"
 )
 
 type blobPayloadStore struct {

@@ -12,7 +12,6 @@ import (
 	"github.com/microsoft/durabletask-go/api"
 	dtclient "github.com/microsoft/durabletask-go/client"
 	"github.com/microsoft/durabletask-go/task"
-	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/proto"
@@ -54,8 +53,6 @@ type Client struct {
 	conn          *grpc.ClientConn // owned (non-nil) only when created via Dial
 	connection    grpc.ClientConnInterface
 	largePayloads *api.LargePayloadOptions
-	// payloadReadOnly resolves references without offloading new payloads.
-	payloadReadOnly bool
 	// httpBaseURL is the durable webhook root the host advertised through the
 	// durable client binding (…/runtime/webhooks/durabletask). Empty when the
 	// client was not created from a binding, in which case the management URLs
@@ -74,7 +71,7 @@ func NewClient(conn grpc.ClientConnInterface, opts ...ClientOption) *Client {
 	for _, opt := range opts {
 		opt(c)
 	}
-	c.configurePayloads(c.largePayloads, c.payloadReadOnly)
+	c.configurePayloads(c.largePayloads)
 	return c
 }
 
@@ -86,43 +83,17 @@ type ClientOption func(*Client)
 func WithClientLargePayloads(options *api.LargePayloadOptions) ClientOption {
 	return func(c *Client) {
 		c.largePayloads = mustNormalizeLargePayloads(options)
-		c.payloadReadOnly = false
 	}
 }
 
-// WithClientLargePayloadReads is the management counterpart of
-// WithLargePayloadReads. The client resolves references in responses and sends
-// new payloads inline.
-func WithClientLargePayloadReads(options *api.LargePayloadOptions) ClientOption {
-	return func(c *Client) {
-		c.largePayloads = mustNormalizeLargePayloads(options)
-		c.payloadReadOnly = c.largePayloads != nil
-	}
-}
-
-// clientPayloadOption mirrors the payload mode of the middleware.
-func clientPayloadOption(options *api.LargePayloadOptions, readOnly bool) ClientOption {
-	if readOnly {
-		return WithClientLargePayloadReads(options)
-	}
-	return WithClientLargePayloads(options)
-}
-
-func (c *Client) configurePayloads(options *api.LargePayloadOptions, readOnly bool) {
+func (c *Client) configurePayloads(options *api.LargePayloadOptions) {
 	c.largePayloads = options
-	c.payloadReadOnly = readOnly && options != nil
 	connection := functionsPayloadConnection{ClientConnInterface: c.connection, strict: options != nil}
-	var upstream *api.LargePayloadOptions
 	if options != nil {
 		connection.tokenStore = options.TokenStore
-		if c.payloadReadOnly {
-			connection.readOptions = options
-		} else {
-			upstream = options
-		}
 	}
 	c.TaskHubGrpcClient = dtclient.NewTaskHubGrpcClient(connection, api.NewSlogLogger(slog.Default()),
-		dtclient.WithLargePayloads(upstream))
+		dtclient.WithLargePayloads(options))
 }
 
 // The final option validates the configured request once, after every caller
@@ -169,36 +140,6 @@ func (c *Client) SignalEntity(ctx context.Context, id api.EntityID, name string,
 	return c.TaskHubGrpcClient.SignalEntity(ctx, id, name, opts...)
 }
 
-// QueryInstances hydrates the matching instances of a read-only client. The
-// transport cannot do it, because upstream filters by tag after the response
-// arrives and an excluded instance must not be read.
-func (c *Client) QueryInstances(ctx context.Context, query api.OrchestrationQuery) (*api.OrchestrationQueryResult, error) {
-	result, err := c.TaskHubGrpcClient.QueryInstances(ctx, query)
-	if err != nil || !c.payloadReadOnly || result == nil {
-		return result, err
-	}
-	ctx = withoutPayloadTurn(ctx)
-	var group errgroup.Group
-	group.SetLimit(maxConcurrentPayloadOperations)
-	for _, metadata := range result.Orchestrations {
-		for _, value := range []*string{&metadata.SerializedInput, &metadata.SerializedOutput, &metadata.SerializedCustomStatus} {
-			group.Go(func() (err error) {
-				defer func() {
-					if r := recover(); r != nil {
-						err = fmt.Errorf("durabletask: payload store panic: %v", r)
-					}
-				}()
-				*value, err = transformPayload(ctx, c.largePayloads, *value, false)
-				return err
-			})
-		}
-	}
-	if err := group.Wait(); err != nil {
-		return nil, fmt.Errorf("failed to hydrate orchestration query result: %w", err)
-	}
-	return result, nil
-}
-
 // Dial connects to a Durable Task gRPC endpoint and returns a [Client] that
 // owns the connection (close it with [Client.Close]). It uses insecure
 // transport, suitable for a local sidecar / DTS emulator; supply your own
@@ -213,7 +154,7 @@ func Dial(endpoint string, opts ...ClientOption) (*Client, error) {
 		return nil, fmt.Errorf("durabletask: dial %q: %w", endpoint, err)
 	}
 	c.connection = conn
-	c.configurePayloads(c.largePayloads, c.payloadReadOnly)
+	c.configurePayloads(c.largePayloads)
 	c.conn = conn
 	return c, nil
 }
