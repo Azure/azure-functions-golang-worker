@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -34,6 +35,8 @@ type blobPayloadStore struct {
 	mu               sync.Mutex
 	tokenCount       int
 	nativeTokenCount int
+	// Armed through the fail-next route so tests can fail one blob read or write.
+	failReads, failWrites, injectedFailures int
 }
 
 type largePayload struct {
@@ -102,6 +105,9 @@ func newBlobPayloadStore() (*blobPayloadStore, error) {
 }
 
 func (s *blobPayloadStore) StoreToken(ctx context.Context, data []byte) (string, error) {
+	if s.consumeFailure(&s.failWrites) {
+		return "", errInjectedStorageFailure
+	}
 	token, err := s.AzureBlobStore.StoreToken(ctx, data)
 	if err != nil {
 		return "", err
@@ -115,10 +121,38 @@ func (s *blobPayloadStore) StoreToken(ctx context.Context, data []byte) (string,
 	return token, nil
 }
 
-func (s *blobPayloadStore) stats() (int, int) {
+func (s *blobPayloadStore) ResolveToken(ctx context.Context, token string) ([]byte, error) {
+	if s.consumeFailure(&s.failReads) {
+		return nil, errInjectedStorageFailure
+	}
+	return s.AzureBlobStore.ResolveToken(ctx, token)
+}
+
+// errInjectedStorageFailure stands in for a temporary storage error, which the
+// middleware retries.
+var errInjectedStorageFailure = errors.New("injected temporary storage failure")
+
+func (s *blobPayloadStore) consumeFailure(armed *int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.tokenCount, s.nativeTokenCount
+	if *armed == 0 {
+		return false
+	}
+	*armed--
+	s.injectedFailures++
+	return true
+}
+
+func (s *blobPayloadStore) arm(reads, writes int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failReads, s.failWrites = reads, writes
+}
+
+func (s *blobPayloadStore) stats() (tokens, native, injected int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tokenCount, s.nativeTokenCount, s.injectedFailures
 }
 
 func registerBlobOffloading(app *sdk.App, durable *durabletask.Durable, store *blobPayloadStore) {
@@ -171,16 +205,28 @@ func registerBlobOffloading(app *sdk.App, durable *durabletask.Durable, store *b
 	}, sdk.WithMethods("post"), sdk.WithRoute("blob-offloading/{id}/event"), sdk.WithAuth("anonymous"), durabletask.ClientInput())
 
 	app.HTTP("BlobPayloadTokenStats", func(w http.ResponseWriter, _ *http.Request) {
-		var count, nativeCount int
+		var count, nativeCount, injected int
 		if store != nil {
-			count, nativeCount = store.stats()
+			count, nativeCount, injected = store.stats()
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(struct {
 			TokenCount       int `json:"tokenCount"`
 			NativeTokenCount int `json:"nativeTokenCount"`
-		}{TokenCount: count, NativeTokenCount: nativeCount})
+			InjectedFailures int `json:"injectedFailures"`
+		}{TokenCount: count, NativeTokenCount: nativeCount, InjectedFailures: injected})
 	}, sdk.WithMethods("get"), sdk.WithRoute("blob-offloading/tokens"), sdk.WithAuth("anonymous"))
+
+	app.HTTP("BlobPayloadFailNext", func(w http.ResponseWriter, r *http.Request) {
+		if store == nil {
+			http.Error(w, "offloading is not enabled", http.StatusConflict)
+			return
+		}
+		reads, _ := strconv.Atoi(r.URL.Query().Get("reads"))
+		writes, _ := strconv.Atoi(r.URL.Query().Get("writes"))
+		store.arm(reads, writes)
+		w.WriteHeader(http.StatusAccepted)
+	}, sdk.WithMethods("post"), sdk.WithRoute("blob-offloading/fail-next"), sdk.WithAuth("anonymous"))
 }
 
 func BlobPayloadRoundTrip(ctx *task.OrchestrationContext) (any, error) {

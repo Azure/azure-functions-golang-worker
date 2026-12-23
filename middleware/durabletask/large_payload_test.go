@@ -826,6 +826,147 @@ func TestLargePayloadConfigurationValidationAndRegistrationOrder(t *testing.T) {
 	}
 }
 
+func TestStorageFailureClassification(t *testing.T) {
+	transient := errors.New("connection reset")
+	for _, test := range []struct {
+		err       error
+		retryable bool
+	}{
+		{transient, true},
+		{fmt.Errorf("download: %w", transient), true},
+		{api.ErrLargePayloadTooLarge, false},
+		{api.ErrLargePayloadReference, false},
+		{api.ErrLargePayloadIntegrity, false},
+		{api.ErrFeatureNotSupported, false},
+		{context.Canceled, false},
+		{fmt.Errorf("wrapped: %w", api.ErrLargePayloadReference), false},
+	} {
+		wrapped := fmt.Errorf("field: %w", storageFailure(test.err))
+		if got := isRetryablePayloadError(wrapped); got != test.retryable {
+			t.Errorf("%v: retryable=%t want %t", test.err, got, test.retryable)
+		}
+		if !errors.Is(wrapped, test.err) {
+			t.Errorf("%v: original error lost", test.err)
+		}
+	}
+}
+
+func decodedResponseFlag(t *testing.T, encoded, message string, field protoreflect.Name) bool {
+	t.Helper()
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := newProto(t, protoreflect.FullName(message))
+	if err := proto.Unmarshal(raw, response); err != nil {
+		t.Fatal(err)
+	}
+	descriptor := response.ProtoReflect().Descriptor().Fields().ByName(field)
+	return response.ProtoReflect().Get(descriptor).Bool()
+}
+
+// The host records any invocation error as a permanent instance failure but
+// retries a turn when the worker asks for history again.
+func TestLargePayloadOrchestrationRetriesOnlyTransientStorageFailures(t *testing.T) {
+	transient := errors.New("storage unavailable")
+	options := memoryPayloadOptions(t)
+	token, err := transformPayload(t.Context(), options, `"a long application value"`, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name      string
+		input     string
+		output    string
+		resolver  api.LargePayloadResolver
+		store     api.LargePayloadStore
+		retryable bool
+		want      error
+	}{
+		{name: "read failure", input: token, resolver: failingPayloadStore{resolveErr: transient}, retryable: true},
+		{name: "write failure", output: strings.Repeat("x", 64), store: failingPayloadStore{storeErr: transient}, retryable: true},
+		{name: "missing blob", input: token, resolver: failingPayloadStore{resolveErr: api.ErrLargePayloadReference}, want: api.ErrLargePayloadReference},
+		{name: "oversized output", output: strings.Repeat("x", 2048), want: api.ErrLargePayloadTooLarge},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			scenario := *options
+			if test.resolver != nil {
+				scenario.Resolver = test.resolver
+			}
+			if test.store != nil {
+				scenario.Store = test.store
+			}
+			d := Middleware(WithLargePayloads(&scenario))
+			d.Orchestrator("flow", func(ctx *task.OrchestrationContext) (any, error) {
+				return test.output, nil
+			})
+			input := test.input
+			if input == "" {
+				input = `"small"`
+			}
+			encoded := base64.StdEncoding.EncodeToString(encodeOrchestratorRequest("instance", nil, [][]byte{
+				orchestratorStartedEvent(t), executionStartedEvent(t, "instance", "flow", input),
+			}))
+			result, err := d.runner.loadAndRun(t.Context(), encoded)
+			if !test.retryable {
+				if !errors.Is(err, test.want) {
+					t.Fatalf("error = %v, want %v", err, test.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("transient failure became an invocation error: %v", err)
+			}
+			if !decodedResponseFlag(t, result, "OrchestratorResponse", "requiresHistory") {
+				t.Fatal("response does not ask the host to retry the turn")
+			}
+		})
+	}
+}
+
+func TestLargePayloadEntityRetriesOnlyTransientReadFailures(t *testing.T) {
+	transient := errors.New("storage unavailable")
+	options := memoryPayloadOptions(t)
+	token, err := transformPayload(t.Context(), options, `"a long application value"`, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(scenario api.LargePayloadOptions, input string) (string, int, error) {
+		calls := 0
+		d := Middleware(WithLargePayloads(&scenario))
+		d.Entity("echo", func(ctx *task.EntityContext) (any, error) {
+			calls++
+			return strings.Repeat("y", 64), nil
+		})
+		encoded := marshalEntityBatch(t, map[string]any{
+			"instanceId": "@echo@key",
+			"operations": []any{map[string]any{"operation": "echo", "requestId": "75c3c988-b119-46da-b267-6f1b9d7ac930", "input": input}},
+		})
+		result, err := runEntityBatch(t.Context(), d.registry, encoded, &scenario)
+		return result, calls, err
+	}
+
+	read := *options
+	read.Resolver = failingPayloadStore{resolveErr: transient}
+	result, calls, err := run(read, token)
+	if err != nil || calls != 0 || !decodedResponseFlag(t, result, "EntityBatchResult", "requiresState") {
+		t.Fatalf("read failure: err=%v calls=%d", err, calls)
+	}
+
+	missing := *options
+	missing.Resolver = failingPayloadStore{resolveErr: api.ErrLargePayloadReference}
+	if _, _, err := run(missing, token); !errors.Is(err, api.ErrLargePayloadReference) {
+		t.Fatalf("missing blob: %v", err)
+	}
+
+	// Entity code has already run, so retrying the batch would run it again.
+	write := *options
+	write.Store = failingPayloadStore{storeErr: transient}
+	if _, calls, err := run(write, `"small"`); !errors.Is(err, transient) || calls != 1 {
+		t.Fatalf("write failure: err=%v calls=%d", err, calls)
+	}
+}
+
 type unusedCredential struct{}
 
 func (unusedCredential) GetToken(context.Context, policy.TokenRequestOptions) (azcore.AccessToken, error) {

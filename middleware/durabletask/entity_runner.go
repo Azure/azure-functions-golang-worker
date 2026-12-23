@@ -67,16 +67,13 @@ func executeEntityBatch[Request, Response any, RequestPtr interface {
 		var zero ResponsePtr
 		return zero, err
 	} else if ok && !includeState {
-		response := ResponsePtr(new(Response))
-		requiresStateField := response.ProtoReflect().Descriptor().Fields().ByName("requiresState")
-		if requiresStateField == nil || requiresStateField.Kind() != protoreflect.BoolKind {
-			var zero ResponsePtr
-			return zero, fmt.Errorf("upstream entity batch response has no requiresState field")
-		}
-		response.ProtoReflect().Set(requiresStateField, protoreflect.ValueOfBool(true))
-		return response, nil
+		return requiresEntityState[Response, ResponsePtr]()
 	}
 	if err := transformPayloadMessage(ctx, payloads, requestMessage, false); err != nil {
+		if isRetryablePayloadError(err) {
+			// Nothing has run yet, so the host can safely deliver the batch again.
+			return requiresEntityState[Response, ResponsePtr]()
+		}
 		var zero ResponsePtr
 		return zero, err
 	}
@@ -91,6 +88,23 @@ func executeEntityBatch[Request, Response any, RequestPtr interface {
 		return zero, err
 	}
 	return ResponsePtr(response), nil
+}
+
+// requiresEntityState answers the host with requiresState, which makes it abort
+// the batch and deliver it again. The upstream response type is internal, so
+// the field is set by reflection.
+func requiresEntityState[Response any, ResponsePtr interface {
+	*Response
+	proto.Message
+}]() (ResponsePtr, error) {
+	response := ResponsePtr(new(Response))
+	requiresStateField := response.ProtoReflect().Descriptor().Fields().ByName("requiresState")
+	if requiresStateField == nil || requiresStateField.Kind() != protoreflect.BoolKind {
+		var zero ResponsePtr
+		return zero, fmt.Errorf("upstream entity batch response has no requiresState field")
+	}
+	response.ProtoReflect().Set(requiresStateField, protoreflect.ValueOfBool(true))
+	return response, nil
 }
 
 func entityBooleanProperty(message protoreflect.Message, name string) (value bool, present bool, err error) {

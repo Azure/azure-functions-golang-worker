@@ -32,14 +32,14 @@ type blobPayloadRoundTrip struct {
 	Continued bool `json:"continued"`
 }
 
-// TestDurableBlobOffloadingRoundTrip opts in to the real AzureBlobStore only
-// when DURABLE_TEST_BLOB_CONNECTION_STRING is supplied. It exercises a real
-// Functions host and checks application values after each durable transport
-// boundary has persisted and replayed them.
+// TestDurableBlobOffloadingRoundTrip opts the fixture in to the real
+// AzureBlobStore. By default it uses the durable-azurite service, or the
+// account in DURABLE_TEST_BLOB_CONNECTION_STRING or
+// DURABLE_TEST_BLOB_ACCOUNT_URL. It exercises a real Functions host and checks
+// application values after each durable transport boundary has persisted and
+// replayed them.
 func TestDurableBlobOffloadingRoundTrip(t *testing.T) {
-	if os.Getenv(durableBlobConnectionStringEnv) == "" && os.Getenv(durableBlobAccountURLEnv) == "" {
-		t.Skipf("set %s or %s to opt in to Azure Blob payload offloading", durableBlobConnectionStringEnv, durableBlobAccountURLEnv)
-	}
+	skipForDeployedApp(t)
 	app := startDurableBlobApp(t)
 	expectedInput := blobPayloadValue{Value: strings.Repeat("orchestration-input-", 17000)}
 	expectedEvent := blobPayloadValue{Value: strings.Repeat("external-event-", 23000)}
@@ -141,14 +141,32 @@ func startDurableBlobApp(t *testing.T) *durableApp {
 // both host storage and the payload store.
 func blobPayloadTarget() (storage, payloadSetting, payloadValue string) {
 	if accountURL := os.Getenv(durableBlobAccountURLEnv); accountURL != "" {
-		storage = os.Getenv(durableStorageEnv)
-		if storage == "" {
-			storage = durableStorage
-		}
-		return storage, durableBlobAccountURLEnv, accountURL
+		return durableTestStorage(), durableBlobAccountURLEnv, accountURL
 	}
 	connectionString := os.Getenv(durableBlobConnectionStringEnv)
+	if connectionString == "" {
+		connectionString = durableTestStorage()
+	}
 	return connectionString, durableBlobConnectionStringEnv, connectionString
+}
+
+// durableTestStorage is the test-owned storage the other durable suites use,
+// the durable-azurite service unless DURABLE_E2E_STORAGE_CONNECTION_STRING
+// points at other test-owned storage.
+func durableTestStorage() string {
+	if storage := os.Getenv(durableStorageEnv); storage != "" {
+		return storage
+	}
+	return durableStorage
+}
+
+// skipForDeployedApp skips blob offloading tests against a deployed fixture,
+// which only offloads when its own settings enable it.
+func skipForDeployedApp(t *testing.T) {
+	t.Helper()
+	if os.Getenv(durableBaseURLEnv) != "" && os.Getenv(durableBlobConnectionStringEnv) == "" && os.Getenv(durableBlobAccountURLEnv) == "" {
+		t.Skipf("%s targets a deployed app, set %s or %s to test its offloading", durableBaseURLEnv, durableBlobConnectionStringEnv, durableBlobAccountURLEnv)
+	}
 }
 
 // blobHostEnvironment explicitly opts the local host into the supplied Azurite

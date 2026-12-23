@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +22,7 @@ const (
 type blobTokenStats struct {
 	TokenCount       int `json:"tokenCount"`
 	NativeTokenCount int `json:"nativeTokenCount"`
+	InjectedFailures int `json:"injectedFailures"`
 }
 
 func (a *durableApp) blobTokenStats() blobTokenStats {
@@ -103,19 +103,10 @@ func jsonStringOfSize(t *testing.T, size int, multibyte bool) ([]byte, string) {
 	return encoded, value
 }
 
-func skipWithoutBlobStorage(t *testing.T) (storage, payloadSetting string) {
-	t.Helper()
-	if os.Getenv(durableBlobConnectionStringEnv) == "" && os.Getenv(durableBlobAccountURLEnv) == "" {
-		t.Skipf("set %s or %s to opt in to Azure Blob payload offloading", durableBlobConnectionStringEnv, durableBlobAccountURLEnv)
-	}
-	storage, payloadSetting, _ = blobPayloadTarget()
-	return storage, payloadSetting
-}
-
 // TestDurableBlobOffloadingBoundaries drives the size boundaries, caps,
 // concurrency and management paths through one real Functions host.
 func TestDurableBlobOffloadingBoundaries(t *testing.T) {
-	skipWithoutBlobStorage(t)
+	skipForDeployedApp(t)
 	app := startDurableBlobApp(t)
 
 	echo := func(t *testing.T, body []byte) (orchestrationStatus, int) {
@@ -279,6 +270,58 @@ func TestDurableBlobOffloadingBoundaries(t *testing.T) {
 		}
 	})
 
+	// A temporary storage error must not fail the instance. The worker asks
+	// the host to deliver the work again, so one failed blob operation only
+	// delays the result.
+	t.Run("temporary blob failures are retried", func(t *testing.T) {
+		failNext := func(t *testing.T, reads, writes int) int {
+			t.Helper()
+			status, response := app.postRaw(fmt.Sprintf("/api/blob-offloading/fail-next?reads=%d&writes=%d", reads, writes), nil)
+			if status != http.StatusAccepted {
+				t.Fatalf("arm failure: status %d: %s", status, response)
+			}
+			return app.blobTokenStats().InjectedFailures
+		}
+		wantInjected := func(t *testing.T, before int) {
+			t.Helper()
+			if got := app.blobTokenStats().InjectedFailures - before; got != 1 {
+				t.Fatalf("injected %d failures, want exactly 1", got)
+			}
+		}
+		body, want := jsonStringOfSize(t, 2*blobThresholdBytes, false)
+
+		t.Run("orchestration read", func(t *testing.T) {
+			before := failNext(t, 1, 0)
+			status := app.waitForCompletion(app.scheduleRaw("/api/blob-offloading/echo", body))
+			var got string
+			if err := json.Unmarshal(status.Output, &got); err != nil || got != want {
+				t.Fatalf("string did not round-trip after the retry (err %v)", err)
+			}
+			wantInjected(t, before)
+		})
+
+		t.Run("orchestration write", func(t *testing.T) {
+			const size = 2 * blobThresholdBytes
+			before := failNext(t, 0, 1)
+			status := app.waitForCompletion(app.scheduleRaw("/api/blob-offloading/large-input", []byte(fmt.Sprintf(`{"size":%d}`, size))))
+			if string(status.Output) != fmt.Sprint(size) {
+				t.Fatalf("output %s, want %d", status.Output, size)
+			}
+			wantInjected(t, before)
+		})
+
+		t.Run("entity read", func(t *testing.T) {
+			value := blobPayloadValue{Value: strings.Repeat("retry-", 60000)}
+			before := failNext(t, 1, 0)
+			status, response := app.post("/api/blob-offloading/entity", value)
+			var got blobPayloadValue
+			if status != http.StatusOK || json.Unmarshal(response, &got) != nil || got != value {
+				t.Fatalf("status %d, signal was not applied after the retry: %.300s", status, response)
+			}
+			wantInjected(t, before)
+		})
+	})
+
 	t.Run("reserved key is rejected when offloading is enabled", func(t *testing.T) {
 		status, response := app.postRaw("/api/blob-offloading/echo", []byte(reservedKeyPayload))
 		if status != http.StatusInternalServerError || !strings.Contains(string(response), "reserved") {
@@ -303,7 +346,8 @@ func TestDurableBlobOffloadingBoundaries(t *testing.T) {
 // TestDurableBlobOffloadingDisabledControl runs the same functions without
 // offloading, so behavior without the opt-in is compared on a real host.
 func TestDurableBlobOffloadingDisabledControl(t *testing.T) {
-	storage, payloadSetting := skipWithoutBlobStorage(t)
+	skipForDeployedApp(t)
+	storage, payloadSetting, _ := blobPayloadTarget()
 	env := blobHostEnvironment(storage, payloadSetting, "")
 	// The fixture enables offloading from either setting, and the host inherits
 	// the process environment, so both are cleared for the control.

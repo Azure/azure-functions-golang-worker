@@ -24,6 +24,10 @@ const (
 	fieldEntityParameters = 5 // OrchestratorEntityParameters entityParameters
 )
 
+// Field number of OrchestratorResponse.requiresHistory, which the host treats
+// as a request to abort the turn and retry it.
+const fieldRequiresHistory = 7
+
 // orchestrationRunner replays an orchestrator from a base64-encoded
 // OrchestratorRequest and returns a base64-encoded OrchestratorResponse,
 // matching the contract the host's DurableTask extension expects from an
@@ -63,12 +67,18 @@ func (r *orchestrationRunner) loadAndRun(ctx context.Context, encodedRequest str
 		r.largePayloads,
 	)
 	if err != nil {
+		if isRetryablePayloadError(err) {
+			return retryOrchestratorTurn(instanceID), nil
+		}
 		return "", fmt.Errorf("durabletask: execute orchestrator: %w", err)
 	}
 
 	assignSubOrchestrationIDs(instanceID, results)
 	if results != nil && results.Response != nil {
 		if err := transformPayloadMessage(ctx, r.largePayloads, results.Response.ProtoReflect(), true); err != nil {
+			if isRetryablePayloadError(err) {
+				return retryOrchestratorTurn(instanceID), nil
+			}
 			return "", fmt.Errorf("durabletask: offload orchestrator response: %w", err)
 		}
 	}
@@ -82,6 +92,20 @@ func (r *orchestrationRunner) loadAndRun(ctx context.Context, encodedRequest str
 		return "", fmt.Errorf("durabletask: marshal orchestrator response: %w", err)
 	}
 	return base64.StdEncoding.EncodeToString(respBytes), nil
+}
+
+// retryOrchestratorTurn asks the host to abort this turn and deliver the work
+// item again, as durabletask-go's own worker abandons a work item. The host
+// treats OrchestratorResponse.requiresHistory like that, and any worker error
+// instead fails the instance permanently. The upstream response type is
+// internal, so the two fields the host reads are encoded directly.
+func retryOrchestratorTurn(instanceID string) string {
+	var response []byte
+	response = protowire.AppendTag(response, fieldInstanceID, protowire.BytesType)
+	response = protowire.AppendString(response, instanceID)
+	response = protowire.AppendTag(response, fieldRequiresHistory, protowire.VarintType)
+	response = protowire.AppendVarint(response, 1)
+	return base64.StdEncoding.EncodeToString(response)
 }
 
 // assignSubOrchestrationIDs fills in the instance ID of any sub-orchestration
@@ -131,8 +155,8 @@ func assignSubOrchestrationIDs(instanceID string, results *task.ExecutionResults
 // protocol, in which the host sets IncludeState=false in the request's
 // properties map and expects OrchestratorResponse.requiresHistory in reply.
 //
-// This worker implements neither side of that exchange, and today it cannot be
-// asked to: the extension's DurableTaskOptions.Validate refuses to start the
+// This worker caches no sessions, so it never relies on that exchange, and today
+// it cannot be asked to: the extension's DurableTaskOptions.Validate refuses to start the
 // host when extendedSessionsEnabled is true and FUNCTIONS_WORKER_RUNTIME is
 // anything other than dotnet or dotnet-isolated, and the value is baked into
 // the Functions Go image as "native". Replaying an empty history would
