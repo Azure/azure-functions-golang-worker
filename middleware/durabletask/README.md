@@ -102,11 +102,6 @@ app.Use(durabletask.Middleware(
 ))
 ```
 
-Function names must be unique regardless of case and trigger type. The
-Functions host indexes orchestrators, activities, and entities by name together,
-so registering `Counter` and `counter` panics instead of letting the host reject
-the whole app at startup.
-
 ## Entities
 
 Register a Functions entity with a durabletask-go `task.Entity` function. The host delivers each
