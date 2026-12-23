@@ -156,7 +156,12 @@ func (c functionsPayloadConnection) NewStream(ctx context.Context, desc *grpc.St
 
 // receive converts the application payloads of an incoming message.
 func (c functionsPayloadConnection) receive(ctx context.Context, response proto.Message) error {
+	// Upstream filters query results by tag after receiving them. Leaving these
+	// untouched lets Client.QueryInstances hydrate only the matches.
 	if c.readOptions != nil {
+		if response.ProtoReflect().Descriptor().Name() == "QueryInstancesResponse" {
+			return nil
+		}
 		return transformPayloadMessage(withoutPayloadTurn(ctx), c.readOptions, response.ProtoReflect(), false)
 	}
 	return transformPayloadWireMessage(response.ProtoReflect(), false, c.tokenStore, c.strict)

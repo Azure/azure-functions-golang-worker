@@ -160,7 +160,7 @@ read starts after it expires. User code does not use it up. The deadline restart
 when the results are written, so reading and writing each get a full `TurnTimeout`. `MaxTurnBytes` (default 64 MiB, at least
 `MaxPayloadBytes`) caps the bytes hydrated in one invocation, and exceeding it
 fails the invocation with `api.ErrLargePayloadTooLarge`. `MaxWorkerBytes`
-(default 256 MiB) caps the bytes held across concurrent invocations. A read
+(default 256 MiB, at least MaxTurnBytes plus MaxPayloadBytes so one invocation can always read) caps the bytes held across concurrent invocations. A read
 waits for capacity until the turn deadline. Then an orchestration turn or entity
 batch is delivered again, and an activity call fails with the timeout. An invocation
 keeps the bytes it hydrated until it finishes while it waits for more, so many large
