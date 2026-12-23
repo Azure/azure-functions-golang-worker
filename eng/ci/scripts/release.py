@@ -19,10 +19,6 @@ ORIGIN = f"https://github.com/{REPOSITORY}"
 ASSET = "proxy-linux-amd64"
 CHECKSUM = f"{ASSET}.sha256"
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
-# First patch fixing GO-2026-6809 (crypto/x509) on each affected Go release line.
-# Older lines are rejected and newer lines are accepted.
-FIXED_GO = {(1, 26): 10, (1, 27): 3}
-REQUIRED_GO = ", ".join(f"go{a}.{b}.{p}" for (a, b), p in FIXED_GO.items())
 
 
 class ReleaseError(RuntimeError):
@@ -139,17 +135,18 @@ def verify_files(directory, version, commit):
 
 
 def verify_toolchain(directory):
-    binary = (directory / ASSET).resolve()
-    output = subprocess.check_output(
-        ["go", "version", str(binary)], text=True, env=dict(os.environ, GOTOOLCHAIN="local"),
-    ).strip()
-    match = re.fullmatch(r".*: go([0-9]+)\.([0-9]+)(?:\.([0-9]+))?", output)
-    if match:
-        major, minor, patch = (int(part or 0) for part in match.groups())
-        line = (major, minor)
-        fixed = patch >= FIXED_GO[line] if line in FIXED_GO else line > max(FIXED_GO)
-    if not match or not fixed:
-        raise ReleaseError(f"Proxy must be built with a Go release fixed for GO-2026-6809 ({REQUIRED_GO} or a later line): {output!r}")
+    # The proxy must be built with the Go this release installs, so a Go
+    # bump in the pipeline cannot ship an older proxy built with older Go.
+    env = dict(os.environ, GOTOOLCHAIN="local")
+    expected = subprocess.check_output(["go", "env", "GOVERSION"], text=True, env=env).strip()
+    binary = str((directory / ASSET).resolve())
+    output = subprocess.check_output(["go", "version", binary], text=True, env=env).strip()
+    built = output.removeprefix(f"{binary}: ")
+    if built != expected:
+        raise ReleaseError(
+            f"Proxy was built with {built!r}, but this release uses {expected}. "
+            "Bump proxy/version.txt to build the proxy with the current toolchain."
+        )
     print(output)
 
 

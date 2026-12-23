@@ -96,6 +96,7 @@ class ReleaseTests(unittest.TestCase):
         self.start_patch("remote_commit", side_effect=lambda tag: self.tags.get(tag))
         self.run = self.start_patch("subprocess.run", side_effect=self.run_command)
         self.go_version = "go1.26.12"
+        self.toolchain = "go1.26.12"
         self.version_command = self.start_patch(
             "subprocess.check_output", return_value=f"proxy 1.0.1 (commit {COMMIT})\n",
             side_effect=self.check_output,
@@ -104,6 +105,8 @@ class ReleaseTests(unittest.TestCase):
     def check_output(self, command, **kwargs):
         if command[:2] == ["go", "version"]:
             return f"{command[2]}: {self.go_version}\n"
+        if command == ["go", "env", "GOVERSION"]:
+            return f"{self.toolchain}\n"
         return DEFAULT
 
     def start_patch(self, name, **kwargs):
@@ -191,20 +194,19 @@ class ReleaseTests(unittest.TestCase):
             self.prepare()
         self.assertEqual(self.github.writes, [])
 
-    def test_proxy_built_with_vulnerable_go_fails_before_tags_on_build_and_reuse(self):
+    def test_proxy_built_with_a_different_go_fails_before_tags_on_build_and_reuse(self):
         for reuse in (False, True):
             with self.subTest(reuse=reuse):
                 if reuse:
                     self.existing_proxy()
-                for version in ("go1.25.14", "go1.26.9", "go1.27.0", "go1.27.2", "devel go1.27-abc"):
+                for version in ("go1.25.14", "go1.26.11", "go1.27.0"):
                     self.go_version = version
-                    with self.assertRaisesRegex(release.ReleaseError, "fixed for GO-2026-6809"):
+                    with self.assertRaisesRegex(release.ReleaseError, "Bump proxy/version.txt"):
                         self.prepare()
                     self.assertFalse((self.directory / "release-plan.json").exists())
-                for version in ("go1.26.10", "go1.27.3", "go1.28.0"):
-                    self.go_version = version
-                    self.prepare()
-                    (self.directory / "release-plan.json").unlink()
+                self.go_version = self.toolchain
+                self.prepare()
+                (self.directory / "release-plan.json").unlink()
         self.assertEqual(self.github.writes, [])
         self.assertEqual(self.tags, {ROOT_TAG: COMMIT, PROXY_TAG: OLD_COMMIT})
 
