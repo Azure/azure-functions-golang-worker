@@ -196,12 +196,12 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(reuse=reuse):
                 if reuse:
                     self.existing_proxy()
-                for version in ("go1.25.14", "go1.26.9", "devel go1.27-abc"):
+                for version in ("go1.25.14", "go1.26.9", "go1.27.0", "go1.27.2", "devel go1.27-abc"):
                     self.go_version = version
-                    with self.assertRaisesRegex(release.ReleaseError, "go1.26.10 or later"):
+                    with self.assertRaisesRegex(release.ReleaseError, "fixed for GO-2026-6809"):
                         self.prepare()
                     self.assertFalse((self.directory / "release-plan.json").exists())
-                for version in ("go1.26.10", "go1.27.3"):
+                for version in ("go1.26.10", "go1.27.3", "go1.28.0"):
                     self.go_version = version
                     self.prepare()
                     (self.directory / "release-plan.json").unlink()

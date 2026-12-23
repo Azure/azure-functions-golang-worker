@@ -19,8 +19,10 @@ ORIGIN = f"https://github.com/{REPOSITORY}"
 ASSET = "proxy-linux-amd64"
 CHECKSUM = f"{ASSET}.sha256"
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
-# GO-2026-6809 (crypto/x509) is fixed in go1.26.10.
-MINIMUM_GO = (1, 26, 10)
+# First patch fixing GO-2026-6809 (crypto/x509) on each affected Go release line.
+# Older lines are rejected and newer lines are accepted.
+FIXED_GO = {(1, 26): 10, (1, 27): 3}
+REQUIRED_GO = ", ".join(f"go{a}.{b}.{p}" for (a, b), p in FIXED_GO.items())
 
 
 class ReleaseError(RuntimeError):
@@ -142,9 +144,12 @@ def verify_toolchain(directory):
         ["go", "version", str(binary)], text=True, env=dict(os.environ, GOTOOLCHAIN="local"),
     ).strip()
     match = re.fullmatch(r".*: go([0-9]+)\.([0-9]+)(?:\.([0-9]+))?", output)
-    if not match or tuple(int(part or 0) for part in match.groups()) < MINIMUM_GO:
-        minimum = "go" + ".".join(map(str, MINIMUM_GO))
-        raise ReleaseError(f"Proxy must be built with {minimum} or later: {output!r}")
+    if match:
+        major, minor, patch = (int(part or 0) for part in match.groups())
+        line = (major, minor)
+        fixed = patch >= FIXED_GO[line] if line in FIXED_GO else line > max(FIXED_GO)
+    if not match or not fixed:
+        raise ReleaseError(f"Proxy must be built with a Go release fixed for GO-2026-6809 ({REQUIRED_GO} or a later line): {output!r}")
     print(output)
 
 
