@@ -55,6 +55,10 @@ build of the release commit. It now also publishes GitHub Releases and assets:
    published proxy release. Verify the checksum and embedded version/source.
    Do not build current proxy source, even if it has changed. A version bump
    is the explicit approval to ship those changes.
+   In both cases, `go version` on the binary must match the Go version the
+   release job installs, before any tag is created. After the pipeline's Go
+   version changes, bump `proxy/version.txt` so the next release builds a new
+   proxy instead of reusing one built with older Go.
 3. Create and verify the root and submodule tags as before.
 4. After consumer verification and the build job's artifact checks succeed,
    save the `proxy-release` pipeline artifact. A dependent publication job

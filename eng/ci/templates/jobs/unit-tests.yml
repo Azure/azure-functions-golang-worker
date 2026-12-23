@@ -40,9 +40,9 @@ jobs:
 
     steps:
     - task: GoTool@0
-      displayName: 'Install Go 1.25'
+      displayName: 'Install Go 1.26.12'
       inputs:
-        version: '1.25'
+        version: '1.26.12'
 
     # Same workspace setup as the Build job. See eng/ci/templates/jobs/build.yml
     # for why this workspace + genproto replace is needed.

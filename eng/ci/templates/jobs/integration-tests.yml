@@ -37,9 +37,9 @@ jobs:
       displayName: 'Initialize artifact directory'
 
     - task: GoTool@0
-      displayName: 'Install Go 1.25.7'
+      displayName: 'Install Go 1.26.12'
       inputs:
-        version: '1.25.7'
+        version: '1.26.12'
 
     - script: |
         CORE_TOOLS_DIR="$(Agent.TempDirectory)/azure-functions-core-tools"

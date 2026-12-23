@@ -134,6 +134,22 @@ def verify_files(directory, version, commit):
     print(output)
 
 
+def verify_toolchain(directory):
+    # The proxy must be built with the Go this release installs, so a Go
+    # bump in the pipeline cannot ship an older proxy built with older Go.
+    env = dict(os.environ, GOTOOLCHAIN="local")
+    expected = subprocess.check_output(["go", "env", "GOVERSION"], text=True, env=env).strip()
+    binary = str((directory / ASSET).resolve())
+    output = subprocess.check_output(["go", "version", binary], text=True, env=env).strip()
+    built = output.removeprefix(f"{binary}: ")
+    if built != expected:
+        raise ReleaseError(
+            f"Proxy was built with {built!r}, but this release uses {expected}. "
+            "Bump proxy/version.txt to build the proxy with the current toolchain."
+        )
+    print(output)
+
+
 def download_proxy(github, release, directory):
     if release is None or release["draft"] or release["prerelease"]:
         raise ReleaseError("Proxy tag exists without a published stable proxy release. Recover its original assets; do not rebuild this version.")
@@ -173,6 +189,7 @@ def prepare(github, directory, root_tag, commit):
         digest = hashlib.sha256((directory / ASSET).read_bytes()).hexdigest()
         (directory / CHECKSUM).write_bytes(f"{digest}  {ASSET}\n".encode())
     verify_files(directory, version, source)
+    verify_toolchain(directory)
     plan = {"root_tag": root_tag, "commit": commit, "version": version, "source": source, "reused": reused}
     (directory / "release-plan.json").write_text(json.dumps(plan, indent=2) + "\n")
 
