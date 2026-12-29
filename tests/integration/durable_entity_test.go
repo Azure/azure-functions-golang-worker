@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -66,10 +67,14 @@ func TestDurableEntities(t *testing.T) {
 		}
 		// DTS deletes the entity record when its state is reset, so there is
 		// nothing left for cleanup to remove. Azure Storage keeps an empty
-		// record that only cleanup removes.
-		want := "removed_by_cleanup"
-		if os.Getenv(durableDTSConnectionStringEnv) != "" {
-			want = "removed_on_reset"
+		// record that only cleanup removes. A deployed fixture's backend is
+		// unknown, so accept either result there.
+		want := []string{"removed_by_cleanup"}
+		switch {
+		case os.Getenv(durableBaseURLEnv) != "":
+			want = []string{"removed_by_cleanup", "removed_on_reset"}
+		case os.Getenv(durableDTSConnectionStringEnv) != "":
+			want = []string{"removed_on_reset"}
 		}
 		var result struct {
 			Status string `json:"status"`
@@ -77,8 +82,8 @@ func TestDurableEntities(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &result); err != nil {
 			t.Fatalf("decode entity cleanup %s: %v", body, err)
 		}
-		if result.Status != want {
-			t.Fatalf("entity cleanup status = %q, want %q", result.Status, want)
+		if !slices.Contains(want, result.Status) {
+			t.Fatalf("entity cleanup status = %q, want one of %q", result.Status, want)
 		}
 	})
 
