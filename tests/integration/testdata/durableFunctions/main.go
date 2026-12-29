@@ -489,16 +489,37 @@ func EntityCleanup(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "signal reset", err)
 		return
 	}
-	// The reset leaves an empty record behind. It must exist before cleanup,
-	// otherwise a no-op cleanup would look like success.
-	if !waitFor("waiting for empty entity record", func(m *api.EntityMetadata) bool { return m != nil && !m.HasState }, false) {
+	// After the reset the record is either empty or already gone, depending on
+	// the storage provider. An empty record must be removed by cleanup, which
+	// keeps a no-op cleanup from looking like success.
+	var afterReset *api.EntityMetadata
+	if !waitFor("waiting for reset", func(m *api.EntityMetadata) bool {
+		afterReset = m
+		return m == nil || !m.HasState
+	}, false) {
 		return
 	}
-	if !waitFor("waiting for entity cleanup", func(m *api.EntityMetadata) bool { return m == nil }, true) {
+	status := "removed_by_cleanup"
+	if afterReset == nil {
+		status = "removed_on_reset"
+		if _, err := client.CleanEntityStorage(ctx); err != nil {
+			fail(http.StatusInternalServerError, "clean entity storage", err)
+			return
+		}
+		leftover, err := record()
+		if err != nil {
+			fail(http.StatusInternalServerError, "query entities", err)
+			return
+		}
+		if leftover != nil {
+			fail(http.StatusInternalServerError, "entity record reappeared after cleanup", errors.New(leftover.InstanceID.String()))
+			return
+		}
+	} else if !waitFor("waiting for entity cleanup", func(m *api.EntityMetadata) bool { return m == nil }, true) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{"entity": id.String(), "status": "removed"})
+	_ = json.NewEncoder(w).Encode(map[string]string{"entity": id.String(), "status": status})
 }
 func EntityManagement(w http.ResponseWriter, r *http.Request) {
 	client, ok := durabletask.ClientFromContext(r.Context())

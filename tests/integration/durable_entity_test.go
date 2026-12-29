@@ -3,6 +3,7 @@ package integration
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +63,22 @@ func TestDurableEntities(t *testing.T) {
 		status, body := subApp.post("/api/entity-cleanup", nil)
 		if status != 200 {
 			t.Fatalf("entity cleanup: expected status 200, got %d: %s", status, body)
+		}
+		// DTS deletes the entity record when its state is reset, so there is
+		// nothing left for cleanup to remove. Azure Storage keeps an empty
+		// record that only cleanup removes.
+		want := "removed_by_cleanup"
+		if os.Getenv(durableDTSConnectionStringEnv) != "" {
+			want = "removed_on_reset"
+		}
+		var result struct {
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal([]byte(body), &result); err != nil {
+			t.Fatalf("decode entity cleanup %s: %v", body, err)
+		}
+		if result.Status != want {
+			t.Fatalf("entity cleanup status = %q, want %q", result.Status, want)
 		}
 	})
 

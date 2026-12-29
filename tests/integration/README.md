@@ -177,6 +177,12 @@ explicitly test-owned storage. It must not point at shared development storage.
 `UseDevelopmentStorage=true` is rejected. No persistent machine settings are
 changed.
 
+To run the durable tests against a Durable Task Scheduler instead of Azure
+Storage, set `DURABLE_TEST_DTS_CONNECTION_STRING` (for example
+`Endpoint=https://<scheduler>.durabletask.io;Authentication=DefaultAzure;TaskHub=<hub>`)
+and optionally `DURABLE_TEST_DTS_TASK_HUB`. `AzureWebJobsStorage` still uses the
+Azurite connection string above. Azurite stays the default when these are unset.
+
 The helper stages `host.json` and the built `bin/app` in a test-owned temporary
 directory, so concurrent runs do not share an executable or leave build output
 in the fixture checkout. Restart reuses that temporary app until host cleanup
