@@ -11,8 +11,6 @@ import (
 const (
 	durableBlobConnectionStringEnv = "DURABLE_TEST_BLOB_CONNECTION_STRING"
 	durableBlobAccountURLEnv       = "DURABLE_TEST_BLOB_ACCOUNT_URL"
-	durableDTSConnectionStringEnv  = "DURABLE_TEST_DTS_CONNECTION_STRING"
-	durableDTSTaskHubEnv           = "DURABLE_TEST_DTS_TASK_HUB"
 )
 
 type blobPayloadValue struct {
@@ -171,22 +169,12 @@ func skipForDeployedApp(t *testing.T) {
 
 // blobHostEnvironment explicitly opts the local host into the supplied Azurite
 // or Azure account for durable state and the payload store. The worker
-// middleware itself only enables offloading from payloadSetting. When
-// DURABLE_TEST_DTS_CONNECTION_STRING is set the host uses the Durable Task
-// Scheduler backend instead of Azure Storage, with the same payload store.
+// middleware itself only enables offloading from payloadSetting. The durable
+// backend, including the Durable Task Scheduler selection, comes from
+// durableBackendEnvironment through startDurableHost.
 func blobHostEnvironment(storage, payloadSetting, payloadValue string) map[string]string {
-	env := map[string]string{
+	return map[string]string{
 		"AzureWebJobsStorage": storage,
 		payloadSetting:        payloadValue,
 	}
-	if dts := os.Getenv(durableDTSConnectionStringEnv); dts != "" {
-		const extension = "AzureFunctionsJobHost__extensions__durableTask__"
-		env["DURABLE_TASK_SCHEDULER_CONNECTION_STRING"] = dts
-		env[extension+"storageProvider__type"] = "azureManaged"
-		env[extension+"storageProvider__connectionStringName"] = "DURABLE_TASK_SCHEDULER_CONNECTION_STRING"
-		if hub := os.Getenv(durableDTSTaskHubEnv); hub != "" {
-			env[extension+"hubName"] = hub
-		}
-	}
-	return env
 }
