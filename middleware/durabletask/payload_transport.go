@@ -11,6 +11,8 @@ import (
 
 	"github.com/microsoft/durabletask-go/api"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -145,9 +147,17 @@ func (c functionsPayloadConnection) NewStream(ctx context.Context, desc *grpc.St
 	return functionsPayloadStream{ClientStream: stream, connection: c}, nil
 }
 
-// receive converts the application payloads of an incoming message.
+// receive converts the application payloads of an incoming message. The RPC
+// itself succeeded, so a plain error would be reported as codes.Unknown, which
+// the upstream wait methods retry until the context ends. DataLoss is not
+// retried and maps to no api error category, so the original text is returned
+// once. Upstream wraps every RPC error in a grpcRequestError that exposes only
+// the status, so errors.Is can no longer reach the underlying cause.
 func (c functionsPayloadConnection) receive(response proto.Message) error {
-	return transformPayloadWireMessage(response.ProtoReflect(), false, c.tokenStore, c.strict)
+	if err := transformPayloadWireMessage(response.ProtoReflect(), false, c.tokenStore, c.strict); err != nil {
+		return status.Error(codes.DataLoss, err.Error())
+	}
+	return nil
 }
 
 type functionsPayloadStream struct {

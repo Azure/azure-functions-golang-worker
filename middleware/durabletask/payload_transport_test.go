@@ -6,10 +6,13 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/microsoft/durabletask-go/api"
 	"github.com/microsoft/durabletask-go/payload"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
@@ -349,5 +352,128 @@ func TestFunctionsPayloadRawManagementCollision(t *testing.T) {
 			api.WithInput(map[string]any{"$durabletaskPayload": "final"})); !errors.Is(err, api.ErrLargePayloadReference) {
 			t.Fatalf("final typed collision: %v", err)
 		}
+	}
+}
+
+// waitPayloadConnection answers the upstream wait RPCs with an instance whose
+// input is payloadValue, after failing the first failures calls with failure.
+type waitPayloadConnection struct {
+	payloadValue string
+	failure      error
+	failures     int
+	calls        int
+}
+
+func (c *waitPayloadConnection) Invoke(_ context.Context, _ string, _ any, reply any, _ ...grpc.CallOption) error {
+	c.calls++
+	if c.calls <= c.failures {
+		return c.failure
+	}
+	raw, err := json.Marshal(map[string]any{
+		"exists": true,
+		"orchestrationState": map[string]any{
+			"instanceId": "test-instance", "name": "echo", "orchestrationStatus": "ORCHESTRATION_STATUS_COMPLETED",
+			"createdTimestamp": "2026-01-01T00:00:00Z", "lastUpdatedTimestamp": "2026-01-01T00:00:00Z",
+			"input": c.payloadValue, "output": c.payloadValue,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	return protojson.Unmarshal(raw, reply.(proto.Message))
+}
+
+func (*waitPayloadConnection) NewStream(context.Context, *grpc.StreamDesc, string, ...grpc.CallOption) (grpc.ClientStream, error) {
+	return nil, errors.New("stream not expected")
+}
+
+// TestWaitMethodsDoNotRetryPayloadErrors covers errors that persist across
+// fetches. The upstream wait loops retry codes.Unknown until the context ends,
+// so a payload error must reach the caller on the first response.
+func TestWaitMethodsDoNotRetryPayloadErrors(t *testing.T) {
+	options := memoryPayloadOptions(t)
+	token, err := transformPayload(t.Context(), options, `"a long application value"`, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reference, err := wrapPayloadReference(token, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failingStore, err := api.NormalizeLargePayloadOptions(&api.LargePayloadOptions{
+		Store:           payload.NewMemoryStore(),
+		Resolver:        failingPayloadStore{resolveErr: errors.New("storage account denied the read")},
+		ThresholdBytes:  8,
+		MaxPayloadBytes: 1024,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, test := range map[string]struct {
+		options *api.LargePayloadOptions
+		value   string
+		want    string
+	}{
+		"malformed envelope": {options: options, value: `{"$durabletaskPayload":{"version":2,"reference":"x"}}`, want: "malformed Functions payload envelope"},
+		"blob read failure":  {options: failingStore, value: reference, want: "storage account denied the read"},
+	} {
+		for method, wait := range map[string]func(*Client, context.Context) error{
+			"start": func(c *Client, ctx context.Context) error {
+				_, err := c.WaitForOrchestrationStart(ctx, "id", api.WithFetchPayloads(true))
+				return err
+			},
+			"completion": func(c *Client, ctx context.Context) error {
+				_, err := c.WaitForOrchestrationCompletion(ctx, "id", api.WithFetchPayloads(true))
+				return err
+			},
+		} {
+			t.Run(name+"/"+method, func(t *testing.T) {
+				connection := &waitPayloadConnection{payloadValue: test.value}
+				client := NewClient(connection, WithClientLargePayloads(test.options))
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+				defer cancel()
+				started := time.Now()
+				err := wait(client, ctx)
+				if err == nil || !strings.Contains(err.Error(), test.want) {
+					t.Fatalf("error = %v, want text %q", err, test.want)
+				}
+				if ctx.Err() != nil || time.Since(started) > 5*time.Second {
+					t.Fatalf("wait kept retrying for %s: %v", time.Since(started), err)
+				}
+				if connection.calls != 1 {
+					t.Fatalf("wait fetched the instance %d times, want 1", connection.calls)
+				}
+			})
+		}
+	}
+}
+
+func TestWaitMethodsStillRetryTransientRPCErrors(t *testing.T) {
+	options := memoryPayloadOptions(t)
+	for method, wait := range map[string]func(*Client, context.Context) (*api.OrchestrationMetadata, error){
+		"start": func(c *Client, ctx context.Context) (*api.OrchestrationMetadata, error) {
+			return c.WaitForOrchestrationStart(ctx, "id")
+		},
+		"completion": func(c *Client, ctx context.Context) (*api.OrchestrationMetadata, error) {
+			return c.WaitForOrchestrationCompletion(ctx, "id")
+		},
+	} {
+		t.Run(method, func(t *testing.T) {
+			connection := &waitPayloadConnection{
+				payloadValue: `"inline"`,
+				failure:      status.Error(codes.Unavailable, "backend restarting"),
+				failures:     1,
+			}
+			client := NewClient(connection, WithClientLargePayloads(options))
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			metadata, err := wait(client, ctx)
+			if err != nil || metadata == nil {
+				t.Fatalf("wait = %v, %v", metadata, err)
+			}
+			if connection.calls != 2 {
+				t.Fatalf("calls = %d, want the failed call and one retry", connection.calls)
+			}
+		})
 	}
 }
