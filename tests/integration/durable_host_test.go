@@ -17,13 +17,40 @@ import (
 	"github.com/azure/azure-functions-golang-worker/tests/integration/internal/testhost"
 )
 
-const durableStorageEnv = "DURABLE_E2E_STORAGE_CONNECTION_STRING"
+const (
+	durableStorageEnv             = "DURABLE_E2E_STORAGE_CONNECTION_STRING"
+	durableDTSConnectionStringEnv = "DURABLE_TEST_DTS_CONNECTION_STRING"
+	durableDTSTaskHubEnv          = "DURABLE_TEST_DTS_TASK_HUB"
+)
 
 const durableStorage = "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;" +
 	"AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;" +
 	"BlobEndpoint=http://127.0.0.1:17310/devstoreaccount1;" +
 	"QueueEndpoint=http://127.0.0.1:17311/devstoreaccount1;" +
 	"TableEndpoint=http://127.0.0.1:17312/devstoreaccount1;"
+
+// durableBackendEnvironment selects the Durable Task Scheduler backend when
+// DURABLE_TEST_DTS_CONNECTION_STRING is set. AzureWebJobsStorage still points at
+// the test storage because the host needs it for its own bookkeeping. Without
+// the variable the host keeps its default Azure Storage provider. The optional
+// DURABLE_TEST_DTS_TASK_HUB names a pre-existing task hub instead of the
+// generated per-run hub name.
+func durableBackendEnvironment() map[string]string {
+	dts := os.Getenv(durableDTSConnectionStringEnv)
+	if dts == "" {
+		return nil
+	}
+	const extension = "AzureFunctionsJobHost__extensions__durableTask__"
+	env := map[string]string{
+		"DURABLE_TASK_SCHEDULER_CONNECTION_STRING":          dts,
+		extension + "storageProvider__type":                 "azureManaged",
+		extension + "storageProvider__connectionStringName": "DURABLE_TASK_SCHEDULER_CONNECTION_STRING",
+	}
+	if hub := os.Getenv(durableDTSTaskHubEnv); hub != "" {
+		env[extension+"hubName"] = hub
+	}
+	return env
+}
 
 // Unlike startFunctionHost, this path never deletes shared trigger checkpoints
 // or receipts. Its default storage is the dedicated durable-azurite service.
@@ -70,6 +97,9 @@ func startDurableHost(t *testing.T, overrides map[string]string) (testhost.Host,
 		"AzureFunctionsWebHost__hostid": id,
 		"AzureFunctionsJobHost__extensions__durableTask__hubName": "GoTest" + id,
 		"languageWorkers__native__defaultExecutablePath":          executable,
+	}
+	for key, value := range durableBackendEnvironment() {
+		env[key] = value
 	}
 	for key, value := range overrides {
 		env[key] = value
