@@ -134,7 +134,11 @@ A blob read or write error that remains after the blob client's own retries fail
 the orchestration, entity batch or activity that hit it, as in
 azure-functions-durable for Python v2. The worker never asks the host to deliver
 the work again. The upstream Azure Blob store already retries transient errors
-before it reports one. A management client returns the error to its caller.
+before it reports one. Retries cover less than a minute of fast failures, and
+access errors such as 403 are not retried. A longer outage or a permissions
+mistake permanently fails the orchestrations that need a blob during it. Signals
+in a failed entity batch are lost, and the sender is not told. A management
+client returns the error to its caller.
 Payloads the worker refuses to send, such as invalid UTF-8 or a reserved
 `$durabletaskPayload` key in an output, fail the invocation the same way.
 
