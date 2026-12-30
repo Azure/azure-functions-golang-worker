@@ -35,7 +35,8 @@ const (
 // on the raw wire bytes of the events and only materializes the upstream types
 // at the executor call, through type inference (see [executeOrchestrator]).
 type orchestrationRunner struct {
-	registry *task.TaskRegistry
+	registry      *task.TaskRegistry
+	largePayloads *api.LargePayloadOptions
 }
 
 // loadAndRun decodes encodedRequest (a base64 OrchestratorRequest), replays
@@ -59,12 +60,18 @@ func (r *orchestrationRunner) loadAndRun(ctx context.Context, encodedRequest str
 		pastEvents,
 		newEvents,
 		entityParameters,
+		r.largePayloads,
 	)
 	if err != nil {
 		return "", fmt.Errorf("durabletask: execute orchestrator: %w", err)
 	}
 
 	assignSubOrchestrationIDs(instanceID, results)
+	if results != nil && results.Response != nil {
+		if err := transformPayloadMessage(ctx, r.largePayloads, results.Response.ProtoReflect(), true); err != nil {
+			return "", fmt.Errorf("durabletask: offload orchestrator response: %w", err)
+		}
+	}
 
 	// Record per-turn Durable diagnostics on the active invocation span (when
 	// the app uses the otelfunc middleware). Safe no-op otherwise.
@@ -124,8 +131,8 @@ func assignSubOrchestrationIDs(instanceID string, results *task.ExecutionResults
 // protocol, in which the host sets IncludeState=false in the request's
 // properties map and expects OrchestratorResponse.requiresHistory in reply.
 //
-// This worker implements neither side of that exchange, and today it cannot be
-// asked to: the extension's DurableTaskOptions.Validate refuses to start the
+// This worker caches no sessions, so it never relies on that exchange, and today
+// it cannot be asked to: the extension's DurableTaskOptions.Validate refuses to start the
 // host when extendedSessionsEnabled is true and FUNCTIONS_WORKER_RUNTIME is
 // anything other than dotnet or dotnet-isolated, and the value is baked into
 // the Functions Go image as "native". Replaying an empty history would
@@ -265,6 +272,7 @@ func executeOrchestrator[E, EP, ES any, PE interface {
 	instanceID string,
 	pastEvents, newEvents [][]byte,
 	entityParameters []byte,
+	payloads *api.LargePayloadOptions,
 ) (*task.ExecutionResults, error) {
 	past, err := unmarshalEvents[E, PE](pastEvents)
 	if err != nil {
@@ -283,6 +291,9 @@ func executeOrchestrator[E, EP, ES any, PE interface {
 	)
 	if err != nil {
 		return nil, fmt.Errorf("normalize Functions entity history: %w", err)
+	}
+	if err := hydrateHistory(ctx, payloads, reflectedEvents(past), reflectedEvents(next)); err != nil {
+		return nil, err
 	}
 
 	var parameters *EP

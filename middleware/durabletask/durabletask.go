@@ -2,12 +2,16 @@ package durabletask
 
 import (
 	"context"
+	"encoding"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/azure/azure-functions-golang-worker/sdk"
+	"github.com/microsoft/durabletask-go/api"
 	"github.com/microsoft/durabletask-go/task"
 )
 
@@ -43,7 +47,9 @@ type Durable struct {
 	// bindingClients caches the [Client] created for each durable gRPC
 	// endpoint the host delivers via the durable client binding, keyed by gRPC
 	// target. Reused across invocations and closed on Shutdown.
-	bindingClients map[string]*Client
+	bindingClients     map[string]*Client
+	largePayloads      *api.LargePayloadOptions
+	payloadsConfigured bool
 }
 
 // Option configures a [Durable] at construction time.
@@ -97,8 +103,22 @@ func Middleware(opts ...Option) *Durable {
 	for _, opt := range opts {
 		opt(d)
 	}
+	if !d.payloadsConfigured && d.client != nil {
+		d.largePayloads = d.client.largePayloads
+	}
+	if d.client != nil && d.payloadsConfigured && d.client.connection == nil && d.largePayloads != nil {
+		panic("durabletask: WithLargePayloads requires a Client created by NewClient or Dial")
+	}
+	if d.client != nil && d.payloadsConfigured && d.client.connection != nil {
+		// A separate view preserves caller ownership and configuration without
+		// mutating a client potentially shared with another middleware.
+		view := *d.client
+		view.configurePayloads(d.largePayloads)
+		d.client = &view
+	}
+	d.runner.largePayloads = d.largePayloads
 	if d.client == nil {
-		d.client = defaultClientFromEnv()
+		d.client = defaultClientFromEnv(WithClientLargePayloads(d.largePayloads))
 		d.ownsClient = d.client != nil
 	}
 	return d
@@ -165,7 +185,7 @@ func (d *Durable) Activity(name string, fn any) *Durable {
 	validateActivity(name, fn)
 	d.provided = append(d.provided, sdk.FunctionRegistration{
 		Name:    name,
-		Func:    activityInputDecoder(fn),
+		Func:    d.activityInputDecoder(fn),
 		Trigger: activityTriggerBinding{},
 	})
 	return d
@@ -226,7 +246,7 @@ func (d *Durable) provideEntity(name string) *Durable {
 			if mc, ok := sdk.MiddlewareContextFrom(ctx); ok {
 				encoded = mc.InputString()
 			}
-			return runEntityBatch(ctx, d.registry, encoded)
+			return runEntityBatch(ctx, d.registry, encoded, d.largePayloads)
 		},
 		Trigger: entityTriggerBinding{},
 	})
@@ -242,9 +262,10 @@ func (d *Durable) provideEntity(name string) *Durable {
 // surrounding quotes rather than Tokyo. The returned function has a fixed
 // func(context.Context, []byte) (any, error) shape that the worker maps the
 // activity trigger's input binding onto; it JSON-decodes the raw input into the
-// user function's input type and forwards the call. The user's return value
-// flows back unchanged (the host serializes it for the orchestration history).
-func activityInputDecoder(fn any) func(context.Context, []byte) (any, error) {
+// user function's input type and forwards the call. With offloading disabled,
+// the user's return value flows back unchanged for host serialization.
+// With offloading enabled, large serialized results become store tokens.
+func (d *Durable) activityInputDecoder(fn any) func(context.Context, []byte) (any, error) {
 	fnVal := reflect.ValueOf(fn)
 	fnType := fnVal.Type()
 	hasInput := fnType.NumIn() == 2
@@ -254,6 +275,17 @@ func activityInputDecoder(fn any) func(context.Context, []byte) (any, error) {
 		inType = fnType.In(1)
 	}
 	return func(ctx context.Context, raw []byte) (any, error) {
+		// Read the options at call time so WithLargePayloads works regardless
+		// of its position relative to WithActivity.
+		payloads := d.largePayloads
+		if mc, ok := sdk.MiddlewareContextFrom(ctx); ok {
+			raw = []byte(mc.InputString())
+		}
+		input, err := transformPayload(ctx, payloads, string(raw), false)
+		if err != nil {
+			return nil, fmt.Errorf("durabletask: hydrate activity input: %w", err)
+		}
+		raw = []byte(input)
 		callArgs := []reflect.Value{reflect.ValueOf(ctx)}
 		if hasInput {
 			inPtr := reflect.New(inType)
@@ -265,15 +297,107 @@ func activityInputDecoder(fn any) func(context.Context, []byte) (any, error) {
 			callArgs = append(callArgs, inPtr.Elem())
 		}
 		results := fnVal.Call(callArgs)
-		var err error
+		err = nil
 		if last := results[len(results)-1]; !last.IsNil() {
 			err = last.Interface().(error)
 		}
 		if !hasOutput {
 			return nil, err
 		}
-		return results[0].Interface(), err
+		output := results[0].Interface()
+		if err != nil || payloads == nil {
+			return output, err
+		}
+		// The worker sends text and byte slices as raw values without calling
+		// element marshalers, so the stored value is measured from the same
+		// form instead of from json.Marshal(output).
+		kind, sent := workerOutput(output)
+		if kind == outputNone {
+			// The worker sends no value for nil, so there is nothing to store.
+			return output, nil
+		}
+		serialized, err := json.Marshal(sent)
+		if err != nil {
+			return nil, fmt.Errorf("durabletask: serialize activity output: %w", err)
+		}
+		// The worker rejects JSON and text that are not UTF-8, and a stored
+		// reference would otherwise hide it.
+		if !utf8.Valid(serialized) || (kind == outputText && !utf8.ValidString(sent.(string))) {
+			return nil, errors.New("durabletask: serialize activity output: value is not valid UTF-8")
+		}
+		externalized, err := transformPayload(ctx, payloads, string(serialized), true)
+		if err != nil {
+			return nil, fmt.Errorf("durabletask: offload activity output: %w", err)
+		}
+		if externalized != string(serialized) {
+			wire, err := wrapPayloadReference(externalized, payloads.TokenStore)
+			if err != nil {
+				return nil, err
+			}
+			return json.RawMessage(wire), nil
+		}
+		// The worker encodes an unchanged value exactly as it does when
+		// offloading is disabled, so only an actual reference changes the wire
+		// form. A JSON-encoded result is sent as the measured bytes, because
+		// the worker would otherwise marshal it a second time.
+		if kind == outputJSON {
+			return json.RawMessage(serialized), nil
+		}
+		return output, nil
 	}
+}
+
+type outputKind int
+
+const (
+	outputNone outputKind = iota
+	outputText
+	outputBytes
+	outputJSON
+)
+
+// workerOutput reports how the worker sends v and the value it sends. It
+// mirrors the worker's return encoding, which sends strings and byte slices
+// without custom marshalers as raw text or bytes, and no value for nil. The
+// value is the string for outputText, the underlying bytes for outputBytes and
+// v itself otherwise.
+func workerOutput(v any) (outputKind, any) {
+	rv := reflect.ValueOf(v)
+	seen := make(map[uintptr]bool)
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return outputNone, v
+		}
+		if rv.Kind() == reflect.Pointer {
+			// Leave a cyclic value to encoding/json, which reports the cycle.
+			if seen[rv.Pointer()] {
+				break
+			}
+			seen[rv.Pointer()] = true
+		}
+		rv = rv.Elem()
+	}
+	if !rv.IsValid() {
+		return outputNone, v
+	}
+	t := rv.Type()
+	switch {
+	case marshals(t) || (rv.CanAddr() && marshals(reflect.PointerTo(t))):
+		return outputJSON, v
+	case t.Kind() == reflect.String && t != reflect.TypeFor[json.Number]():
+		return outputText, rv.String()
+	case t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8:
+		// The worker sends nil and empty slices as the same empty bytes.
+		if b := rv.Bytes(); b != nil {
+			return outputBytes, b
+		}
+		return outputBytes, []byte{}
+	}
+	return outputJSON, v
+}
+
+func marshals(t reflect.Type) bool {
+	return t.Implements(reflect.TypeFor[json.Marshaler]()) || t.Implements(reflect.TypeFor[encoding.TextMarshaler]())
 }
 
 // Wrap implements [sdk.Middleware]. All invocations continue through the
@@ -335,7 +459,7 @@ func (d *Durable) cachedClient(rpcBaseURL, httpBaseURL, queryParams string) *Cli
 	if c, ok := d.bindingClients[target]; ok {
 		return c
 	}
-	c, err := Dial(target)
+	c, err := Dial(target, WithClientLargePayloads(d.largePayloads))
 	if err != nil {
 		return nil
 	}

@@ -262,7 +262,7 @@ func TestMiddlewareIntegration_ActivityPassesThrough(t *testing.T) {
 // func(ctx, string) activity receives Tokyo rather than "Tokyo".
 func TestActivityInputDecoder(t *testing.T) {
 	// Scalar string input: the JSON "Tokyo" must arrive as Tokyo (no quotes).
-	stringAct := activityInputDecoder(func(_ context.Context, city string) (string, error) {
+	stringAct := (&Durable{}).activityInputDecoder(func(_ context.Context, city string) (string, error) {
 		return "Hello, " + city + "!", nil
 	})
 	if out, err := stringAct(context.Background(), []byte(`"Tokyo"`)); err != nil {
@@ -276,7 +276,7 @@ func TestActivityInputDecoder(t *testing.T) {
 		ID     string  `json:"id"`
 		Amount float64 `json:"amount"`
 	}
-	structAct := activityInputDecoder(func(_ context.Context, e expense) (float64, error) {
+	structAct := (&Durable{}).activityInputDecoder(func(_ context.Context, e expense) (float64, error) {
 		return e.Amount, nil
 	})
 	if out, err := structAct(context.Background(), []byte(`{"id":"x","amount":42.5}`)); err != nil {
@@ -286,7 +286,7 @@ func TestActivityInputDecoder(t *testing.T) {
 	}
 
 	// No input.
-	noInputAct := activityInputDecoder(func(_ context.Context) (string, error) {
+	noInputAct := (&Durable{}).activityInputDecoder(func(_ context.Context) (string, error) {
 		return "ok", nil
 	})
 	if out, err := noInputAct(context.Background(), nil); err != nil {
@@ -297,7 +297,7 @@ func TestActivityInputDecoder(t *testing.T) {
 
 	// No output (error-only signature) with a scalar input.
 	var ran bool
-	errOnlyAct := activityInputDecoder(func(_ context.Context, n int) error {
+	errOnlyAct := (&Durable{}).activityInputDecoder(func(_ context.Context, n int) error {
 		ran = n == 7
 		return nil
 	})

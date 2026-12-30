@@ -5,13 +5,14 @@ import (
 	"encoding/base64"
 	"fmt"
 
+	"github.com/microsoft/durabletask-go/api"
 	"github.com/microsoft/durabletask-go/task"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
-func runEntityBatch(ctx context.Context, registry *task.TaskRegistry, encoded string) (string, error) {
+func runEntityBatch(ctx context.Context, registry *task.TaskRegistry, encoded string, payloads *api.LargePayloadOptions) (string, error) {
 	raw, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
 		return "", fmt.Errorf("durabletask: decode entity batch base64: %w", err)
@@ -21,7 +22,7 @@ func runEntityBatch(ctx context.Context, registry *task.TaskRegistry, encoded st
 	if !ok {
 		return "", fmt.Errorf("durabletask: upstream executor does not support entity batches")
 	}
-	response, err := executeEntityBatch(ctx, executor.ExecuteEntity, raw)
+	response, err := executeEntityBatch(ctx, executor.ExecuteEntity, raw, payloads)
 	if err != nil {
 		return "", fmt.Errorf("durabletask: execute entity batch: %w", err)
 	}
@@ -42,6 +43,7 @@ func executeEntityBatch[Request, Response any, RequestPtr interface {
 	ctx context.Context,
 	execute func(context.Context, *Request) (*Response, error),
 	raw []byte,
+	payloads *api.LargePayloadOptions,
 ) (ResponsePtr, error) {
 	request := RequestPtr(new(Request))
 	if err := proto.Unmarshal(raw, request); err != nil {
@@ -65,14 +67,11 @@ func executeEntityBatch[Request, Response any, RequestPtr interface {
 		var zero ResponsePtr
 		return zero, err
 	} else if ok && !includeState {
-		response := ResponsePtr(new(Response))
-		requiresStateField := response.ProtoReflect().Descriptor().Fields().ByName("requiresState")
-		if requiresStateField == nil || requiresStateField.Kind() != protoreflect.BoolKind {
-			var zero ResponsePtr
-			return zero, fmt.Errorf("upstream entity batch response has no requiresState field")
-		}
-		response.ProtoReflect().Set(requiresStateField, protoreflect.ValueOfBool(true))
-		return response, nil
+		return requiresEntityState[Response, ResponsePtr]()
+	}
+	if err := transformPayloadMessage(ctx, payloads, requestMessage, false); err != nil {
+		var zero ResponsePtr
+		return zero, err
 	}
 
 	response, err := execute(ctx, (*Request)(request))
@@ -80,7 +79,28 @@ func executeEntityBatch[Request, Response any, RequestPtr interface {
 		var zero ResponsePtr
 		return zero, err
 	}
+	if err := transformPayloadMessage(ctx, payloads, ResponsePtr(response).ProtoReflect(), true); err != nil {
+		var zero ResponsePtr
+		return zero, err
+	}
 	return ResponsePtr(response), nil
+}
+
+// requiresEntityState answers the host with requiresState, which makes it abort
+// the batch and deliver it again. The upstream response type is internal, so
+// the field is set by reflection.
+func requiresEntityState[Response any, ResponsePtr interface {
+	*Response
+	proto.Message
+}]() (ResponsePtr, error) {
+	response := ResponsePtr(new(Response))
+	requiresStateField := response.ProtoReflect().Descriptor().Fields().ByName("requiresState")
+	if requiresStateField == nil || requiresStateField.Kind() != protoreflect.BoolKind {
+		var zero ResponsePtr
+		return zero, fmt.Errorf("upstream entity batch response has no requiresState field")
+	}
+	response.ProtoReflect().Set(requiresStateField, protoreflect.ValueOfBool(true))
+	return response, nil
 }
 
 func entityBooleanProperty(message protoreflect.Message, name string) (value bool, present bool, err error) {
