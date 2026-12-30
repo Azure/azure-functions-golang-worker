@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -327,7 +328,9 @@ func TestDurableBlobOffloadingBoundaries(t *testing.T) {
 // TestDurableBlobOffloadingDisabledControl runs the same functions without
 // offloading, so behavior without the opt-in is compared on a real host.
 func TestDurableBlobOffloadingDisabledControl(t *testing.T) {
-	skipForDeployedApp(t)
+	if os.Getenv(durableBaseURLEnv) != "" {
+		t.Skipf("the disabled control requires a suite-owned local host, not %s", durableBaseURLEnv)
+	}
 	storage, payloadSetting, _ := blobPayloadTarget()
 	env := blobHostEnvironment(storage, payloadSetting, "")
 	// The fixture enables offloading from either setting, and the host inherits
