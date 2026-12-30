@@ -730,7 +730,7 @@ func TestRegister_DuplicateNameSameTriggerPanics(t *testing.T) {
 	h := HTTPHandler(func(w http.ResponseWriter, r *http.Request) {})
 	app.HTTP("same", h)
 
-	mustPanicWith(t, "duplicate function registration", func() { app.HTTP("same", h) })
+	mustPanicWith(t, "duplicate function registration error", func() { app.HTTP("same", h) })
 }
 
 func TestRegister_DuplicateNameCaseOnlyPanics(t *testing.T) {

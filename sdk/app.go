@@ -353,7 +353,10 @@ func (app *App) registerFunction(name string, f any, b bindings.Bind, opts ...Op
 		return true
 	})
 	if conflict != nil {
-		panic(fmt.Sprintf("duplicate function registration: %q (trigger type %q) conflicts with existing function %q (trigger type %q): function names must be unique ignoring case",
+		// The host forwards worker stderr to its exit error only when the line
+		// contains error, fail, severe or unhandled exception (azure-functions-host
+		// WorkerProcess.cs ParseErrorMessageAndLog), so "error" must stay.
+		panic(fmt.Sprintf("duplicate function registration error: %q (trigger type %q) conflicts with existing function %q (trigger type %q): function names must be unique ignoring case",
 			rf.FuncName, rf.TriggerType, conflict.FuncName, conflict.TriggerType))
 	}
 	app.registeredFunctions.Store(funcId, rf)
